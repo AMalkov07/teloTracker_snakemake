@@ -54,6 +54,13 @@ the most interesting class of event, **Y'-only gains**:
    (≥ 3 Y') / 0.6 (2 Y') / 0.5 (1 unique Y'), 2–3 Y' candidate ends 0.3 shared, x-element
    0.5, supplementary 0.4 (0.25 when arm-less). Ties are broken deterministically (spacer >
    Y' > x-element > supplementary) and recorded (`source_tie`).
+   **Which supplementary alignment votes (October 2026):** the longest one that minimap2 placed
+   uniquely (MAPQ ≥ 20) inside a chromosome end's labelled region (anchor → tip), named by that
+   end (`supplementary_ends`, from the `supplementary_alignments` column of the step-10 TSV).
+   Shared subtelomeric blocks, Y' copies of one group, telomere repeat and chromosome interiors
+   no longer vote; over the cut99.5 runs 1,592 donors named only by such an alignment became
+   `ambiguous` and 2,619 moved to the arm the alignment actually lies in. An older alignment
+   TSV without that column falls back to the arm-less contig list.
 3. **Proximal donor first.** A *confident* spacer / x-element switch (confidence ≥ 0.2)
    names the source, because the breakpoint is anchor-side of the Y' array. The Y'
    fingerprint is then reported separately as `y_prime_donor`; if it points elsewhere the
@@ -61,7 +68,8 @@ the most interesting class of event, **Y'-only gains**:
    e.g. 7172 chr11L→chr11R reads whose Y' came from chr14L).
 4. **Arm-less evidence never wins** over an arm-resolved end; it is folded into the same
    chromosome's candidate if one exists, otherwise kept with `source_resolution=chromosome`.
-   A supplementary hit to the read's *own* chromosome is not evidence of a donor.
+   A supplementary hit to the read's *own end* is not evidence of a donor; one to the other arm
+   of its chromosome is (it used to be dropped, being arm-less).
 5. **Spacer walk restricted to the spacer interval** of the read (anchor → x element / Y'
    start; `spacer_interval`, `chunks_in_interval`), so Y' chunks can no longer produce spacer
    switches. **Spacer switch confidence** = 0.9 × min(1, mean per-chunk identity advantage of
@@ -72,6 +80,16 @@ the most interesting class of event, **Y'-only gains**:
    the `read_summary.tsv` "qualifying" definition), `telomere_repeat_length`,
    `y_prime_probe_count` and `y_prime_tail_bp`. A Loss on an unconfirmed end keeps its
    status but its confidence is halved and `qc_flags` gains `loss_unconfirmed_end`.
+   An end is also confirmed by concordant read ends (`concordant_end_confirmation`); the
+   telomere start that test compares is measured on the analysed read (`telomere_edge`, since
+   October 2026), not as read length minus telomere length, which counted an adapter after the
+   telomere as subtelomere.
+   **What counts as a Y' copy (October 2026):** RepeatMasker hits that are pieces of one copy
+   (they overlap, or abut and together span about one Y') are merged (`yprime_pieces_merged`);
+   a copy under 500 bp is dropped (`yprime_fragment_dropped`). See recombination_pipeline_new.md
+   step 11c. Over the cut99.5 runs this changed 1,076 of 656,242 reads: 156 `Y' Gain` calls that
+   counted one copy twice became `No Change`, and 33 reads that kept only a < 500 bp scrap of the
+   expected Y' became `Y' Loss`.
    **What counts as a Loss (strict prefix rule, 2026-10-19):** a read with fewer copies than
    the reference is a Loss only when its copies equal the reference's first copies (the
    distal ones are gone). If any of its copies differs from the reference copy at that

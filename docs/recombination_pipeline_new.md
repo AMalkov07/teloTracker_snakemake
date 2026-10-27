@@ -31,12 +31,13 @@
 │                                                                        │
 │  minimap2 aligns each read to the full day0 reference.                 │
 │  If minimap2 splits a read across two contigs (supplementary           │
-│  alignment), the second contig name is recorded.                       │
+│  alignment), each piece is recorded with its reference span + MAPQ.    │
 │                                                                        │
-│  Example: read from chr9R has supplementary to chr8_extended           │
-│           → "chr8" recorded as potential recombination source          │
+│  Example: read from chr9R has a MAPQ-60 supplementary inside the       │
+│           chr8L subtelomere → chr8L is a potential source (11d)        │
 │                                                                        │
-│  Output: *_alignment.tsv  (read_id, supplementary_contigs)             │
+│  Output: *_alignment.tsv  (read_id, supplementary_contigs,             │
+│          supplementary_alignments = contig:start-end:mapq:bp)          │
 │          *.bam            (for manual IGV inspection)                   │
 │                                                                        │
 │  NOTE: ALL reads proceed to step 11 regardless of alignment results    │
@@ -84,11 +85,15 @@ For each read:
 
 0. QUICK CHECK — does the reference spacer exist EXACTLY in this read?
 
-   Uses a literal Python substring check:
-     if reference_spacer_sequence in read_sequence:
+   Uses a literal Python substring check, on both strands:
+     if spacer in read_sequence or reverse_complement(spacer) in read_sequence:
 
    No aligner, no BLAST — just exact string matching.
-   This checks for a 100% identity, 100% length match.
+   This checks for a 100% identity, 100% length match. Both strands are
+   needed: the per-end FASTA holds TG reads (anchor -> telomere) and AC reads
+   (telomere -> anchor), so half of an end's reads carry the spacer
+   reverse-complemented. The reference spacer is the label BED interval
+   (0-based) on the contig of that exact name (or name + "_extended").
 
    If the reference spacer is found as an exact substring:
      → spacer_recombination = "no_change"
@@ -100,11 +105,8 @@ For each read:
 
    NOTE: the per-read output column "spacer_quick_check_skipped" records
    which reads were resolved this way (there is no summary percentage).
-   Expected: very few reads pass (Nanopore errors break exact matches).
-   Known issues, planned fix (they change calls, so they wait for a
-   before/after rerun): the check only searches the read as given, not its
-   reverse complement, and on create_ref references it can take the spacer
-   from the wrong contig ("chr1" also matches "chr10_extended").
+   Over the cut99.5 runs about 9 % of reads pass (61,486 of 656,242; before
+   October 2026 the check read one strand only and passed 32,140).
 
    In v2 attribution (the default) the chunk walk below only uses chunks
    inside the read's spacer interval (anchor -> X element / first Y').
@@ -135,11 +137,19 @@ For each read:
             spacer_source = "chr8L"
             spacer_switch_chunk = 4
 
-   FULL SWITCH — all chunks match a DIFFERENT chr end:
+   A switch needs 3 consecutive chunks from the new end (MIN_SWITCH_CHUNKS),
+   and at least half of the chunks after it.
+
+   FULL SWITCH — no clean switch point, most chunks match a DIFFERENT chr end:
    Chunk:    1     2     3     4     5     6     7     8
-   Source:  chr8L chr8L chr8L chr8L chr8L chr8L chr8L chr8L
+   Source:  chr8L chr2L chr8L chr2L chr8L chr8L chr2L chr8L
    Result:  spacer_recombination = "full_switch"
             spacer_source = "chr8L"
+   The other end must have at least MIN_SWITCH_CHUNKS (3) chunks. With fewer
+   (one or two chunks, or a smear over several ends) the spacer gets no call:
+   spacer_recombination = "no_data", spacer_plurality_source = that end.
+   Before October 2026 a single chunk could make a full switch (196 of the
+   339 cut99.5 full switches rested on one chunk).
 
 5. NOTE: Not all chunks will have BLAST hits (chunks in non-spacer
    regions like anchor, X element, Y primes won't match the spacer
@@ -183,9 +193,19 @@ does the same when the end is missing from the spacer library.
 
 ```
 1. RepeatMasker on the FULL READ (not chunked) against the day-0 Y prime
-   library (-s, --cutoff 1000); overlapping hits are deduplicated (best score
-   kept). There is no minimum hit length (the original design's 500 bp filter
-   was never implemented; planned fix).
+   library (-s, --cutoff 1000); hits overlapping by more than half are
+   deduplicated (best score kept). The hits are then made into Y' COPIES
+   (clean_y_prime_hits):
+   - RepeatMasker reports one copy as several hits where the copy switches
+     library entry (a recombinant Y', e.g. 7172 ID13 5' + ID10 3') or where a
+     stretch of it reads in reverse. Consecutive hits are one copy when they
+     overlap by >= 30 bp, or when together they span <= 1.15 x the longest
+     library Y' and neither is already a whole copy (>= 95 % of the entry it
+     matched). The copy takes the entry of the piece covering most bases.
+     Tandem copies sit 1-30 bp apart and each covers a whole Y', so they are
+     never merged. qc flag: yprime_pieces_merged.
+   - A copy shorter than 500 bp is a fragment, not a copy, and is dropped
+     (qc flag yprime_fragment_dropped).
 
 2. Order Y prime hits anchor-to-telomere on the read
    (reverse order if telo_side = 'beginning')
@@ -276,14 +296,24 @@ VOTING (v2 attribution, see docs/attribution_v2.md):
     the Y' fingerprint then does not vote for the source (it is reported as
     y_prime_donor; disagreement marks a complex event).
   - A weaker spacer switch still votes, scaled by its confidence.
-  - The first minimap2 supplementary alignment votes too (not yet restricted
-    to the read's own chromosome; planned fix).
+  - A minimap2 supplementary alignment votes too (weight 0.4), but only when
+    minimap2 placed it uniquely (MAPQ >= 20) and inside some chromosome end's
+    labelled region (anchor -> tip). That region names the arm, so the read's
+    own chromosome counts (chr11R for a chr11L read); a placement in a block
+    shared between ends, in a Y' copy of one group, in telomere repeat or in
+    a chromosome interior does not vote. The longest qualifying alignment
+    votes. (Before October 2026 the first supplementary contig voted whatever
+    its MAPQ or position, arm-less, and never for the read's own chromosome.)
 
 CONFIDENCE (replaces the original three-factor formula):
   recombination_confidence — confidence in the read's call: a noisy-OR of
       the per-axis strengths (spacer switch, X switch confidence, Y' change
       strength). Unchanged reads score higher when the read is confirmed to
-      reach the telomere (adapter or concordant read ends).
+      reach the telomere (adapter or concordant read ends: >= 3 reads with the
+      same Y' array whose telomere starts within 50 bp of each other, the start
+      measured on the analysed read itself; the analysed read keeps any adapter
+      after the telomere, so read length minus telomere length put adapter
+      reads ~34 bp further out before October 2026).
   donor_confidence — confidence in the named donor: supporting vs dissenting
       evidence across axes, and the margin of the winning vote.
   overall_confidence — older combined score, kept for compatibility.
