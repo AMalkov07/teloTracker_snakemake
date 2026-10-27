@@ -35,6 +35,8 @@ import os
 from Bio import SeqIO
 from Bio.Seq import Seq
 
+from label_bed import read_label_bed
+
 
 # Fixed window size for the old method (50kb)
 FIXED_WINDOW_SIZE = 50000
@@ -45,37 +47,25 @@ def parse_bed_for_spacers(bed_file):
     Parse BED file and extract space_between_anchor regions.
 
     Returns a list of dicts with: chr, start, end, name, strand, chr_end
+    (0-based half-open, label_bed.read_label_bed)
     """
     spacer_regions = []
 
-    with open(bed_file, 'r') as f:
-        for line in f:
-            if line.startswith('#') or line.strip() == '':
-                continue
+    for row in read_label_bed(bed_file):
+        name = row['name']
+        # Only process space_between_anchor regions
+        if 'space_between_anchor' in name:
+            # Extract chr end name (e.g., "chr1L" from "chr1L_space_between_anchor")
+            chr_end = name.replace('_space_between_anchor', '')
 
-            fields = line.strip().split('\t')
-            if len(fields) < 5:
-                continue
-
-            chrom = fields[0]
-            start = int(fields[1])
-            end = int(fields[2])
-            name = fields[3]
-            strand = fields[4] if len(fields) > 4 else '+'
-
-            # Only process space_between_anchor regions
-            if 'space_between_anchor' in name:
-                # Extract chr end name (e.g., "chr1L" from "chr1L_space_between_anchor")
-                chr_end = name.replace('_space_between_anchor', '')
-
-                spacer_regions.append({
-                    'chr': chrom,
-                    'start': start,
-                    'end': end,
-                    'name': name,
-                    'strand': strand,
-                    'chr_end': chr_end
-                })
+            spacer_regions.append({
+                'chr': row['contig'],
+                'start': row['start'],
+                'end': row['end'],
+                'name': name,
+                'strand': row['strand'],
+                'chr_end': chr_end
+            })
 
     return spacer_regions
 
@@ -94,59 +84,47 @@ def parse_bed_for_telomere_ends(bed_file):
     # First pass: collect all features by chromosome end
     features_by_chr_end = {}
 
-    with open(bed_file, 'r') as f:
-        for line in f:
-            if line.startswith('#') or line.strip() == '':
-                continue
+    for row in read_label_bed(bed_file):
+        chrom, start, end, name, strand = row['contig'], row['start'], row['end'], row['name'], row['strand']
 
-            fields = line.strip().split('\t')
-            if len(fields) < 5:
-                continue
+        # Skip ITS regions - they're not chromosome ends
+        if name.startswith('ITS_'):
+            continue
 
-            chrom = fields[0]
-            start = int(fields[1])
-            end = int(fields[2])
-            name = fields[3]
-            strand = fields[4] if len(fields) > 4 else '+'
+        # Extract chr end name from feature name
+        # Only accept valid chromosome end patterns (chr#L or chr#R)
+        chr_end = None
+        for pattern in ['_Telomere', '_telomere', '_space_between', '_x_core', '_x_variable', '_anchor', '_Y_Prime']:
+            if pattern in name:
+                potential_chr_end = name.split(pattern)[0]
+                # Validate it's a real chromosome end (chr#L or chr#R format)
+                if potential_chr_end.startswith('chr') and (potential_chr_end.endswith('L') or potential_chr_end.endswith('R')):
+                    chr_end = potential_chr_end
+                break
 
-            # Skip ITS regions - they're not chromosome ends
-            if name.startswith('ITS_'):
-                continue
+        if chr_end is None:
+            continue
 
-            # Extract chr end name from feature name
-            # Only accept valid chromosome end patterns (chr#L or chr#R)
-            chr_end = None
-            for pattern in ['_Telomere', '_telomere', '_space_between', '_x_core', '_x_variable', '_anchor', '_Y_Prime']:
-                if pattern in name:
-                    potential_chr_end = name.split(pattern)[0]
-                    # Validate it's a real chromosome end (chr#L or chr#R format)
-                    if potential_chr_end.startswith('chr') and (potential_chr_end.endswith('L') or potential_chr_end.endswith('R')):
-                        chr_end = potential_chr_end
-                    break
+        if chr_end not in features_by_chr_end:
+            features_by_chr_end[chr_end] = {
+                'chr': chrom,
+                'chr_end': chr_end,
+                'strand': strand,
+                'spacer_start': None,
+                'spacer_end': None,
+                'telomere_start': None,
+                'telomere_end': None
+            }
 
-            if chr_end is None:
-                continue
+        # Track spacer positions
+        if 'space_between_anchor' in name:
+            features_by_chr_end[chr_end]['spacer_start'] = start
+            features_by_chr_end[chr_end]['spacer_end'] = end
 
-            if chr_end not in features_by_chr_end:
-                features_by_chr_end[chr_end] = {
-                    'chr': chrom,
-                    'chr_end': chr_end,
-                    'strand': strand,
-                    'spacer_start': None,
-                    'spacer_end': None,
-                    'telomere_start': None,
-                    'telomere_end': None
-                }
-
-            # Track spacer positions
-            if 'space_between_anchor' in name:
-                features_by_chr_end[chr_end]['spacer_start'] = start
-                features_by_chr_end[chr_end]['spacer_end'] = end
-
-            # Track telomere positions
-            if 'Telomere_Repeat' in name or 'telomere' in name.lower():
-                features_by_chr_end[chr_end]['telomere_start'] = start
-                features_by_chr_end[chr_end]['telomere_end'] = end
+        # Track telomere positions
+        if 'Telomere_Repeat' in name or 'telomere' in name.lower():
+            features_by_chr_end[chr_end]['telomere_start'] = start
+            features_by_chr_end[chr_end]['telomere_end'] = end
 
     return list(features_by_chr_end.values())
 

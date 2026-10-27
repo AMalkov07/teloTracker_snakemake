@@ -62,8 +62,8 @@ def extract_sequence(sequences, chrom, start, end, strand):
         print(f"  Warning: Chromosome {chrom} not found in reference")
         return None
 
-    # Convert to 0-based coordinates
-    seq = sequences[chrom][start-1:end]
+    # The labeled TSV holds 0-based half-open coordinates (label_pretelomeric_regions.write_tsv)
+    seq = sequences[chrom][start:end]
 
     if strand == '-':
         seq = reverse_complement(seq)
@@ -153,7 +153,6 @@ def find_unique_yprimes(yprimes_df, sequences):
             start = int(row['start'])
             end = int(row['end'])
             strand = row['strand']
-            length = int(row['length'])
             pident = float(row['pident'])
             source = row.get('source', '')
 
@@ -161,6 +160,7 @@ def find_unique_yprimes(yprimes_df, sequences):
             seq = extract_sequence(sequences, chrom, start, end, strand)
             if seq is None:
                 continue
+            length = len(seq)
 
             # Store with location info
             sequence_info[seq]['locations'].append((chr_end, position_num, pident, length))

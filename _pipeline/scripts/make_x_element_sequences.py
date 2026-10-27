@@ -22,43 +22,32 @@ from Bio import SeqIO
 from Bio.Seq import Seq
 from collections import defaultdict
 
+from label_bed import read_label_bed
+
 
 def parse_bed_for_x_elements(bed_file):
     """
     Parse BED file and extract x_core_element and x_variable_element regions.
 
-    Returns a dict of chr_end -> list of regions
+    Returns a dict of chr_end -> list of regions (0-based half-open, label_bed.read_label_bed)
     """
     x_regions = defaultdict(list)
 
-    with open(bed_file, 'r') as f:
-        for line in f:
-            if line.startswith('#') or line.strip() == '':
-                continue
+    for row in read_label_bed(bed_file):
+        name = row['name']
+        # Only process x element regions
+        if 'x_core_element' in name or 'x_variable_element' in name:
+            # Extract chr end name (e.g., "chr1L" from "chr1L_x_core_element")
+            chr_end = name.split('_x_')[0]
 
-            fields = line.strip().split('\t')
-            if len(fields) < 5:
-                continue
-
-            chrom = fields[0]
-            start = int(fields[1])
-            end = int(fields[2])
-            name = fields[3]
-            strand = fields[4] if len(fields) > 4 else '+'
-
-            # Only process x element regions
-            if 'x_core_element' in name or 'x_variable_element' in name:
-                # Extract chr end name (e.g., "chr1L" from "chr1L_x_core_element")
-                chr_end = name.split('_x_')[0]
-
-                x_regions[chr_end].append({
-                    'chr': chrom,
-                    'start': start,
-                    'end': end,
-                    'name': name,
-                    'strand': strand,
-                    'type': 'core' if 'core' in name else 'variable'
-                })
+            x_regions[chr_end].append({
+                'chr': row['contig'],
+                'start': row['start'],
+                'end': row['end'],
+                'name': name,
+                'strand': row['strand'],
+                'type': 'core' if 'core' in name else 'variable'
+            })
 
     return x_regions
 

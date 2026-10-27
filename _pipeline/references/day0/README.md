@@ -29,8 +29,10 @@ different IDs.
 
 ## Coordinates
 
-The `_simp.bed` files are written **1-based** (start + 1), not standard 0-based BED. A planned fix moves the
-label output to standard BED; these files will be regenerated and re-committed then.
+The `_simp.bed` files are standard BED: 0-based, half-open (a feature's sequence is `contig[start:end]`, its
+length `end - start`); their first line says so. They were regenerated in October 2026 with the labeller that
+writes this format, on the same genomes and settings. Labels written before then are 1-based (start + 1) and
+carry no such line; the pipeline reads both (`_pipeline/scripts/label_bed.py`).
 
 ## Using one as the day-0 reference
 
@@ -47,16 +49,21 @@ libraries recombination needs under `results/<base_name>/_pipeline/`.
 ## Provenance
 
 The genomes are identical (MD5) to `/Shared/malkova_lab/Andrey/teloTracker_runs/cut995/reference/<strain>.fasta`
-and to the `reference_fasta` of each cut99.5 run; the BEDs are identical to those runs' label output.
+and to the `reference_fasta` of each cut99.5 run. The BEDs hold the same features as those runs' label output
+(read through `label_bed.read_label_bed`, every coordinate agrees); only the coordinate convention differs, and
+the x_core / x_variable row that the old writer left overlapping its neighbour by one base now abuts it.
 
 | File | MD5 |
 |---|---|
 | `6991_curated.fasta` | `a6a31115b59e709119ef7a80e16924a1` |
 | `7172_curated.fasta` | `57c6b36dddcaa7c826875f821d949506` |
 | `7302_curated.fasta` | `13999da08608bc7bf6da4b18b4743d38` |
-| `pretelomeric_regions_6991_curated_simp.bed` | `279286a9d747c29a598df310f9b8da2b` |
-| `pretelomeric_regions_7172_curated_simp.bed` | `e93bbedbee8bcc663cf6799fbb4b78ba` |
-| `pretelomeric_regions_7302_curated_simp.bed` | `6e92130bbfa37e2a1277e8253fe3a647` |
+| `pretelomeric_regions_6991_curated_simp.bed` | `7948bebc373508a1afcdf6ecd5f19692` |
+| `pretelomeric_regions_7172_curated_simp.bed` | `88a61baa614a6037c9bcb233d4df15a9` |
+| `pretelomeric_regions_7302_curated_simp.bed` | `a11cb56e1f560869902f95f098c2c8a0` |
+
+The 1-based BEDs used by the cut99.5 runs (MD5 `279286a9d747c29a598df310f9b8da2b`, `e93bbedbee8bcc663cf6799fbb4b78ba`,
+`6e92130bbfa37e2a1277e8253fe3a647`) are in the repository history before October 2026.
 
 ## Other references in this repository
 

@@ -51,6 +51,7 @@ import edlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from recombination_utils import read_fasta
 from extract_yprime_fasta import classify_yprime_size
+from label_bed import read_label_bed
 
 SWITCH_PENALTY = 4        # DP cost of changing template (in mismatching columns)
 MIN_SUPPORT = 3           # columns a segment needs that separate it from its neighbour
@@ -86,20 +87,16 @@ def load_templates(ref_fasta, bed):
     the label BED strips it."""
     genome = {_strip_extended(k.split()[0]): v.upper() for k, v in read_fasta(ref_fasta).items()}
     out, missing = {}, set()
-    with open(bed) as fh:
-        for line in fh:
-            c = line.rstrip('\n').split('\t')
-            if len(c) < 5:
-                continue
-            m = YP_NAME.match(c[3])
-            if not m:
-                continue
-            contig = _strip_extended(c[0])
-            if contig not in genome:
-                missing.add(c[0])
-                continue
-            s = genome[contig][int(c[1]):int(c[2])]
-            out[f'{m.group(1)}{m.group(2)}'] = rc(s) if c[4] == '-' else s
+    for row in read_label_bed(bed):          # 0-based half-open
+        m = YP_NAME.match(row['name'])
+        if not m:
+            continue
+        contig = _strip_extended(row['contig'])
+        if contig not in genome:
+            missing.add(row['contig'])
+            continue
+        s = genome[contig][row['start']:row['end']]
+        out[f'{m.group(1)}{m.group(2)}'] = rc(s) if row['strand'] == '-' else s
     if missing and not out:
         sys.exit(f'ERROR: none of the Y\' copies in {bed} could be found in {ref_fasta} '
                  f'(contigs not in the FASTA: {", ".join(sorted(missing))})')

@@ -41,6 +41,7 @@ import pandas as pd
 
 from recombination_utils import read_fasta, run_blast
 from analyze_features import parse_y_prime_header
+from label_bed import read_label_bed
 
 # ---------------------------------------------------------------------------
 # Tolerances (bp). Offsets accumulate small ITS-length differences along a
@@ -62,7 +63,8 @@ CHR_END_RE = re.compile(r'(chr\d+[LR])')
 
 
 # ---------------------------------------------------------------------------
-# BED loading (both files are 6-column, 1-based inclusive, same vocabulary)
+# BED loading (both files are 6-column label BEDs, same vocabulary; label_bed.read_label_bed
+# reads each as 0-based half-open whether it is a current or a pre-October-2026 1-based file)
 # ---------------------------------------------------------------------------
 
 def classify(name):
@@ -96,16 +98,12 @@ def feature_key(name, chr_end):
 
 def load_bed(path):
     feats = []
-    for line in open(path):
-        p = line.rstrip('\n').split('\t')
-        if len(p) < 4 or line.startswith('#'):
-            continue
-        name = p[3]
+    for r in read_label_bed(path):          # 0-based half-open, whichever convention the file uses
+        name = r['name']
         m = CHR_END_RE.search(name)
         feats.append({
-            'contig': p[0], 'start': int(p[1]), 'end': int(p[2]), 'name': name,
-            'strand': p[4] if len(p) > 4 else '',
-            'length': int(p[5]) if len(p) > 5 and p[5].isdigit() else int(p[2]) - int(p[1]) + 1,
+            'contig': r['contig'], 'start': r['start'], 'end': r['end'], 'name': name,
+            'strand': r['strand'], 'length': r['length'],
             'chr_end': m.group(1) if m else None, 'ftype': classify(name),
         })
     # Resolve arm-less names (curated 'ITS_chr12_Y_Prime_0-1') by the nearest

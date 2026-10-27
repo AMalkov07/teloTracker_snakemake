@@ -36,6 +36,8 @@ from xprime_detection import (
 
 from Bio import SeqIO
 
+from label_bed import HEADER as LABEL_BED_HEADER
+
 
 # =============================================================================
 # Feature Boundary Adjustment Functions
@@ -1272,8 +1274,9 @@ def write_gff3(chr_end_regions, output_file, source='TeloTracker'):
 
                     attributes_str = ';'.join(attributes)
 
+                    # GFF3 is 1-based inclusive; regions are 0-based half-open
                     f.write(f"{region['chr']}\t{source}\t{region_type}\t"
-                           f"{region['start']}\t{region['end']}\t.\t"
+                           f"{region['start'] + 1}\t{region['end']}\t.\t"
                            f"{region['strand']}\t.\t{attributes_str}\n")
 
                     feature_id += 1
@@ -1304,7 +1307,8 @@ def write_bed_simplified(chr_end_regions, output_file, chr_end_xprime_split=None
     Write annotations in simplified BED format (matching 6991_final_features.bed format).
 
     Format: chr start end name strand length
-    (No score column, length added at end)
+    (No score column, length added at end). Standard BED coordinates: 0-based half-open, so
+    length = end - start; the first line is label_bed.HEADER, which tells readers so.
 
     Includes space_between_anchor entries showing the gap between anchor and X prime.
 
@@ -1335,6 +1339,7 @@ def write_bed_simplified(chr_end_regions, output_file, chr_end_xprime_split=None
         return (999, 0)  # Put unrecognized entries at the end
 
     with open(output_file, 'w') as f:
+        f.write(LABEL_BED_HEADER + '\n')
         for chr_end, regions in sorted(chr_end_regions.items(), key=lambda x: chr_end_sort_key(x[0])):
             # Get anchor and x_prime positions for calculating space_between_anchor
             anchors = regions.get('anchor', [])
@@ -1368,7 +1373,6 @@ def write_bed_simplified(chr_end_regions, output_file, chr_end_xprime_split=None
                 for i, region in enumerate(region_list):
                     # Simplified BED format: chr start end name strand length
                     # Name format matches 6991_final_features.bed style
-                    # Using 1-based inclusive coordinates for output
                     if region_type == 'y_prime':
                         # Y primes are numbered: chr1L_Y_Prime_1, chr1L_Y_Prime_2, etc.
                         # Y_Prime_1 is always closest to anchor
@@ -1384,21 +1388,15 @@ def write_bed_simplified(chr_end_regions, output_file, chr_end_xprime_split=None
                             # So first region (i=0) is closest to anchor = Y_Prime_1
                             yprime_num = i + 1
                         name = f"{chr_end}_Y_Prime_{yprime_num}"
-                        # Y primes: increment start by 1 for 1-based output
-                        write_start = region['start'] + 1
                     elif region_type == 'x_prime':
                         name = f"{chr_end}_x_prime"
-                        write_start = region['start'] + 1
                     else:
-                        # Anchors: increment start by 1 for 1-based output (to match reference convention)
                         name = f"{chr_end}_{region_type}"
-                        write_start = region['start'] + 1
 
-                    # Length calculation: end - start + 1 for 1-based inclusive
-                    length = region['end'] - write_start + 1
+                    length = region['end'] - region['start']
                     chr_clean = clean_chr_name(region['chr'])
 
-                    f.write(f"{chr_clean}\t{write_start}\t{region['end']}\t"
+                    f.write(f"{chr_clean}\t{region['start']}\t{region['end']}\t"
                            f"{name}\t{region['strand']}\t{length}\n")
 
             # Write split X prime (core and variable) if available
@@ -1418,28 +1416,13 @@ def write_bed_simplified(chr_end_regions, output_file, chr_end_xprime_split=None
                 else:
                     elements_to_write = [(core_element, 'x_core_element'), (var_element, 'x_variable_element')]
 
-                # Determine which element comes first (smaller start value)
-                # The first element gets start+1, the second stays unchanged (no gap)
-                # L arm: variable comes first, R arm: core comes first
-                first_element_type = 'x_variable_element' if arm == 'L' else 'x_core_element'
-
                 for element, element_type in elements_to_write:
                     if element is not None:
                         chr_clean = clean_chr_name(element['chr'])
                         name = f"{chr_end}_{element_type}"
                         strand = element.get('strand', '+')
-
-                        # First element (smaller start): increment start by 1 for 1-based output
-                        # Second element: keep start as-is (starts where first element ends)
-                        if element_type == first_element_type:
-                            write_start = element['start'] + 1
-                        else:
-                            write_start = element['start']
-
-                        # Length calculation: end - start + 1 for 1-based inclusive
-                        length = element['end'] - write_start + 1
-
-                        f.write(f"{chr_clean}\t{write_start}\t{element['end']}\t"
+                        length = element['end'] - element['start']
+                        f.write(f"{chr_clean}\t{element['start']}\t{element['end']}\t"
                                f"{name}\t{strand}\t{length}\n")
 
                 # Update xprime_info for space calculation using full X prime span
@@ -1464,26 +1447,26 @@ def write_bed_simplified(chr_end_regions, output_file, chr_end_xprime_split=None
                 # Determine arm (L or R) from chr_end name
                 arm = chr_end[-1]  # Last character is L or R
 
+                # Regions are 0-based half-open: a gap runs from one feature's end to the next
+                # feature's start.
                 if arm == 'L':
                     # L arm: telomere at low coordinates, anchor closer to middle
                     # Structure: TELO---[Y']---[X_var]---[X_core]---[space]---[ANCHOR]---middle
                     # Space is between X prime end (core end) and anchor start
-                    # Note: internal end is 1-based inclusive, internal start is 0-based
-                    # For 1-based inclusive output: end+1 = next position, 0-based start = position before next feature
-                    space_start = xprime_end + 1
-                    space_end = anchor_start  # 0-based start = 1-based position before anchor
+                    space_start = xprime_end
+                    space_end = anchor_start
                     strand = '+'
                 else:
                     # R arm: telomere at high coordinates, anchor closer to middle
                     # Structure: middle---[ANCHOR]---[space]---[X_core]---[X_var]---[Y']---TELO
                     # Space is between anchor end and X prime start (core start)
-                    space_start = anchor_end + 1
-                    space_end = xprime_start  # 0-based start = 1-based position before xprime
+                    space_start = anchor_end
+                    space_end = xprime_start
                     strand = '+'
 
-                # Only write if there's actually a gap (space_end > space_start)
-                if space_end >= space_start:
-                    space_length = space_end - space_start + 1
+                # Only write if there's actually a gap
+                if space_end > space_start:
+                    space_length = space_end - space_start
                     space_name = f"{chr_end}_space_between_anchor"
                     f.write(f"{chr_name}\t{space_start}\t{space_end}\t"
                            f"{space_name}\t{strand}\t{space_length}\n")
@@ -1511,25 +1494,24 @@ def write_bed_simplified(chr_end_regions, output_file, chr_end_xprime_split=None
                     # R arm: telomere at high coordinates
                     # Structure: x_var -> ITS_0-1 -> Y_Prime_1 -> ITS_1-2 -> Y_Prime_2 -> ... -> telomere
                     # Y_Prime_1 is at lowest coordinate (first in sorted list)
-                    # Note: internal end is 1-based inclusive, internal start is 0-based
-                    # For 1-based inclusive output: end+1 = next position, 0-based start = position before next feature
+                    # An ITS runs from one feature's end to the next feature's start (0-based half-open).
 
                     # ITS_0-1: between x_variable end and Y_Prime_1 start
                     if x_var_end is not None and sorted_yprimes:
-                        its_start = x_var_end + 1
-                        its_end = sorted_yprimes[0]['start']  # 0-based start = 1-based position before Y prime
-                        if its_end >= its_start:
-                            its_length = its_end - its_start + 1
+                        its_start = x_var_end
+                        its_end = sorted_yprimes[0]['start']
+                        if its_end > its_start:
+                            its_length = its_end - its_start
                             its_name = f"ITS_{chr_end}_Y_Prime_0-1"
                             f.write(f"{chr_name}\t{its_start}\t{its_end}\t"
                                    f"{its_name}\t+\t{its_length}\n")
 
                     # ITS between consecutive Y primes
                     for i in range(len(sorted_yprimes) - 1):
-                        its_start = sorted_yprimes[i]['end'] + 1
-                        its_end = sorted_yprimes[i + 1]['start']  # 0-based start = 1-based position before next Y prime
-                        if its_end >= its_start:
-                            its_length = its_end - its_start + 1
+                        its_start = sorted_yprimes[i]['end']
+                        its_end = sorted_yprimes[i + 1]['start']
+                        if its_end > its_start:
+                            its_length = its_end - its_start
                             # Y_Prime numbers: i+1 and i+2 (since first Y prime is Y_Prime_1)
                             its_name = f"ITS_{chr_end}_Y_Prime_{i+1}-{i+2}"
                             f.write(f"{chr_name}\t{its_start}\t{its_end}\t"
@@ -1540,28 +1522,27 @@ def write_bed_simplified(chr_end_regions, output_file, chr_end_xprime_split=None
                     # Structure: telomere -> Y_Prime_N -> ITS_(N-1)-N -> ... -> Y_Prime_1 -> ITS_0-1 -> x_var
                     # Y_Prime_1 is at highest coordinate (last in sorted list)
                     # Numbering is reversed: sorted_yprimes[0] = Y_Prime_N, sorted_yprimes[-1] = Y_Prime_1
-                    # Note: internal end is 1-based inclusive, internal start is 0-based
-                    # For 1-based inclusive output: end+1 = next position, 0-based start = position before next feature
+                    # An ITS runs from one feature's end to the next feature's start (0-based half-open).
 
                     n_yprimes = len(sorted_yprimes)
 
                     # ITS_0-1: between Y_Prime_1 (highest coord) end and x_variable start
                     if x_var_start is not None and sorted_yprimes:
                         # Y_Prime_1 is the last in sorted list (highest coordinate)
-                        its_start = sorted_yprimes[-1]['end'] + 1
-                        its_end = x_var_start  # 0-based start = 1-based position before x_var
-                        if its_end >= its_start:
-                            its_length = its_end - its_start + 1
+                        its_start = sorted_yprimes[-1]['end']
+                        its_end = x_var_start
+                        if its_end > its_start:
+                            its_length = its_end - its_start
                             its_name = f"ITS_{chr_end}_Y_Prime_0-1"
                             f.write(f"{chr_name}\t{its_start}\t{its_end}\t"
                                    f"{its_name}\t-\t{its_length}\n")
 
                     # ITS between consecutive Y primes (in coordinate order, but named by Y prime numbers)
                     for i in range(len(sorted_yprimes) - 1):
-                        its_start = sorted_yprimes[i]['end'] + 1
-                        its_end = sorted_yprimes[i + 1]['start']  # 0-based start = 1-based position before next Y prime
-                        if its_end >= its_start:
-                            its_length = its_end - its_start + 1
+                        its_start = sorted_yprimes[i]['end']
+                        its_end = sorted_yprimes[i + 1]['start']
+                        if its_end > its_start:
+                            its_length = its_end - its_start
                             # For L arm, Y prime numbering is reversed:
                             # sorted_yprimes[i] is Y_Prime_(n_yprimes - i)
                             # sorted_yprimes[i+1] is Y_Prime_(n_yprimes - i - 1)
@@ -1591,7 +1572,7 @@ def write_tsv(chr_end_regions, output_file):
                     'chr': region['chr'],
                     'start': region['start'],
                     'end': region['end'],
-                    'length': region['end'] - region['start'] + 1,
+                    'length': region['end'] - region['start'],   # 0-based half-open
                     'strand': region['strand'],
                     'region_type': region_type,
                     'source': region['source'],

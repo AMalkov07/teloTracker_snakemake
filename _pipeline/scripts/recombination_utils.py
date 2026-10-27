@@ -45,27 +45,12 @@ def _classify_feature_type(name):
 
 
 def load_bed_features(bed_file, chr_end):
-    """Parse a simplified BED file and return features for chr_end sorted by start."""
-    features = []
-    with open(bed_file) as fh:
-        for line in fh:
-            line = line.strip()
-            if not line or line.startswith('#'):
-                continue
-            parts = line.split('\t')
-            if len(parts) < 4:
-                continue
-            contig, start, end, name = parts[0], int(parts[1]), int(parts[2]), parts[3]
-            if not name.startswith(chr_end):
-                continue
-            ftype = _classify_feature_type(name)
-            features.append({
-                'contig': contig,
-                'start': start,
-                'end': end,
-                'name': name,
-                'feature_type': ftype,
-            })
+    """Features of chr_end in a label BED, sorted by start. Coordinates are 0-based half-open
+    (label_bed.read_label_bed converts label BEDs written 1-based before October 2026)."""
+    from label_bed import read_label_bed
+    features = [{'contig': r['contig'], 'start': r['start'], 'end': r['end'], 'name': r['name'],
+                 'feature_type': _classify_feature_type(r['name'])}
+                for r in read_label_bed(bed_file) if r['name'].startswith(chr_end)]
     features.sort(key=lambda f: f['start'])
     return features
 
