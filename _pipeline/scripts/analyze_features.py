@@ -517,22 +517,25 @@ def _subject_to_chr_end(sseqid):
 # Spacer quick check (exact substring match)
 # ---------------------------------------------------------------------------
 
+_COMPLEMENT = str.maketrans('ACGTNacgtn', 'TGCANtgcan')
+
+
 def load_reference_spacer(bed_features, day0_ref_fasta):
-    """Extract the reference spacer sequence for this chr end from the day0 reference.
-    Returns the spacer sequence string, or '' if not found."""
+    """The reference spacer of this chr end (its label BED interval, 0-based half-open) as the
+    day-0 reference reads it on the + strand, or '' when there is none. The contig is matched by
+    name: the label BED strips the '_extended' suffix create_ref contigs carry, and a substring
+    test would let 'chr1' match 'chr10_extended'."""
     spacer_feats = [f for f in bed_features if f['feature_type'] == 'spacer']
     if not spacer_feats:
         return ''
     # Use the first (should be only) spacer feature
     spacer = spacer_feats[0]
-    # Read the reference FASTA to extract the spacer region
-    # We need the contig sequence from spacer['start'] to spacer['end']
     try:
         from recombination_utils import read_fasta
         ref_seqs = read_fasta(day0_ref_fasta)
         contig = spacer['contig']
         for header, seq in ref_seqs.items():
-            if contig in header or header.startswith(contig):
+            if header.split()[0] in (contig, contig + '_extended'):
                 return seq[spacer['start']:spacer['end']].upper()
     except Exception:
         pass
@@ -540,11 +543,13 @@ def load_reference_spacer(bed_features, day0_ref_fasta):
 
 
 def spacer_quick_check(read_seq, reference_spacer):
-    """Check if the reference spacer exists as an exact substring in the read.
-    Returns True if found (100% identity, 100% length match)."""
+    """True when the whole reference spacer occurs in the read exactly (100 % identity, full
+    length), on either strand: the per-end FASTA holds TG reads (anchor -> telomere) and AC reads
+    (telomere -> anchor), so half of them carry the spacer reverse-complemented."""
     if not reference_spacer or len(reference_spacer) < 100:
         return False
-    return reference_spacer in read_seq.upper()
+    read_seq = read_seq.upper()
+    return reference_spacer in read_seq or reference_spacer.translate(_COMPLEMENT)[::-1] in read_seq
 
 
 # ---------------------------------------------------------------------------
