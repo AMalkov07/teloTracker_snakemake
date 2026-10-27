@@ -72,6 +72,11 @@ PARTIAL_AGREEMENT_FACTOR = 0.7 # when features partially agree
 # breakpoint (typically 5-10%+).
 MIN_SWITCH_GAP_PCT = 3.0
 
+# Chunks a spacer switch needs: a switch_detected run of this many consecutive chunks from the new
+# end, and a full_switch at least this many chunks naming the other end (with fewer the spacer gets
+# no call, 'no_data').
+MIN_SWITCH_CHUNKS = 3
+
 # X-element switch rules (whole-region BLAST, one best hit per read).
 # A switch needs the best hit to cover at least X_MIN_SWITCH_COVERAGE of the
 # library X it matched: reads that keep only 50-100 bp of X before the telomere
@@ -615,11 +620,10 @@ def analyze_chunks(read_id, chunk_hits, expected_chr_end, feature_name):
         second_source = max(remaining, key=remaining.get)
         second_avg_identity = sum(source_identities[second_source]) / len(source_identities[second_source])
 
-    # Detect switch point: require MIN_CONSECUTIVE_SWITCH consecutive chunks
+    # Detect switch point: require MIN_SWITCH_CHUNKS consecutive chunks
     # matching a non-expected source before calling a switch.  A real
     # recombination produces a clean split (first half = original source,
     # second half = new source).  Isolated mismatched chunks are noise.
-    MIN_CONSECUTIVE_SWITCH = 3
     switch_chunk = -1
     switch_source = ''
     sources_in_order = effective_sources
@@ -636,7 +640,7 @@ def analyze_chunks(read_id, chunk_hits, expected_chr_end, feature_name):
                 run_start = i
                 run_source = src
                 run_len = 1
-            if run_len >= MIN_CONSECUTIVE_SWITCH and switch_chunk < 0:
+            if run_len >= MIN_SWITCH_CHUNKS and switch_chunk < 0:
                 switch_chunk = run_start
                 switch_source = run_source
         else:
@@ -658,8 +662,12 @@ def analyze_chunks(read_id, chunk_hits, expected_chr_end, feature_name):
         recomb_status = 'no_change'
     elif switch_chunk >= 0:
         recomb_status = 'switch_detected'
-    elif best_source != expected_chr_end:
+    elif best_source != expected_chr_end and source_counts[best_source] >= MIN_SWITCH_CHUNKS:
         recomb_status = 'full_switch'
+    elif best_source != expected_chr_end:
+        # One or two chunks name another end (a tie can even make one chunk the plurality):
+        # less than a switch needs. No call; spacer_plurality_source keeps the other end.
+        recomb_status = 'no_data'
     else:
         recomb_status = 'no_change'
 
@@ -688,6 +696,8 @@ def analyze_chunks(read_id, chunk_hits, expected_chr_end, feature_name):
 
     if recomb_status == 'no_change':
         confidence = 0.95
+    elif recomb_status == 'no_data':
+        confidence = 0.0
 
     # Compute feature region on the read from chunk positions
     all_positions = [pos for pos, info in chunk_hits]
@@ -705,6 +715,8 @@ def analyze_chunks(read_id, chunk_hits, expected_chr_end, feature_name):
     # segment; the plurality is kept alongside for reference.
     if recomb_status == 'no_change':
         source = expected_chr_end
+    elif recomb_status == 'no_data':
+        source = ''
     elif ATTRIBUTION_MODE == 'v2' and switch_chunk >= 0 and switch_source:
         source = switch_source
     else:
