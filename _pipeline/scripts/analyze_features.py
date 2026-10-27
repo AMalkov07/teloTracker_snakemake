@@ -2189,16 +2189,42 @@ def load_telo_probe(telo_tsv, probe_tsv):
     return info
 
 
-def telomere_start_offset(telo_side, read_len, anchor_start, anchor_end, repeat_length):
+TELOMERE_EDGE_SEARCH_BP = 200   # the analysed read keeps its adapter (~40 bp) after the telomere
+
+
+def telomere_edge(read_seq, telo_side):
+    """Read coordinate where the telomere repeat begins on its anchor side (the tract the pipeline
+    measures, fine_telomere_trimming.trim_for_telomere_repeat, allowed to start up to
+    TELOMERE_EDGE_SEARCH_BP from the read end), or None when no tract is found."""
+    from fine_telomere_trimming import trim_for_telomere_repeat
+    if not read_seq:
+        return None
+    rtype = 'AC' if telo_side == 'beginning' else 'TG'
+    res = trim_for_telomere_repeat(read_seq, rtype, maximum_distance_for_seed_start=TELOMERE_EDGE_SEARCH_BP)
+    if res is None:
+        return None
+    _, length, _, distance = res
+    return distance + length if telo_side == 'beginning' else len(read_seq) - distance - length
+
+
+def telomere_start_offset(telo_side, read_len, anchor_start, anchor_end, repeat_length, edge=None):
     """bp from the anchor's telomere-side edge to where the read's telomere repeat starts,
     or None when the anchor position is unknown. Reads that end at the same chromosome end
-    give the same value to within a few tens of bp, whatever their telomere length."""
+    give the same value to within a few tens of bp, whatever their telomere length.
+
+    edge (telomere_edge on the analysed read) gives it directly. Without it the offset is the read
+    length past the anchor minus repeat_length, and the analysed read is the raw read cut at the
+    anchor while repeat_length is measured after porechop: whatever follows the telomere (an
+    adapter, ~40 bp) is counted as subtelomere, so reads with and without an adapter differ by
+    that much within the CONCORDANT_WINDOW."""
     try:
         anchor_start, anchor_end, read_len = int(anchor_start), int(anchor_end), int(read_len)
     except (TypeError, ValueError):
         return None
     if anchor_start < 0 or anchor_end < 0:
         return None
+    if edge is not None:
+        return float(anchor_start - edge if telo_side == 'beginning' else edge - anchor_end)
     offset = anchor_start if telo_side == 'beginning' else read_len - anchor_end
     return offset - max(float(repeat_length), 0.0)
 
@@ -2243,18 +2269,20 @@ def concordant_end_confirmation(reads, window=CONCORDANT_WINDOW, min_reads=CONCO
 
 def apply_end_confirmation(telo_info, reads):
     """Update telo_info in place with concordant_end_confirmation over `reads` (one end).
-    reads: [(read_id, telo_side, read_len, anchor_start, anchor_end, y_prime_array_string)]."""
+    reads: [(read_id, telo_side, read_len, anchor_start, anchor_end, y_prime_array_string[, edge])],
+    edge = telomere_edge of the analysed read (None or absent: estimated, see telomere_start_offset)."""
     if telo_info is None:
         return 0
     rows = []
-    for rid, telo_side, read_len, a0, a1, arr in reads:
+    for rid, telo_side, read_len, a0, a1, arr, *rest in reads:
         ti = telo_info.get(rid)
         if ti is None:
             continue
+        edge = rest[0] if rest else None
         rows.append({'read_id': rid, 'adapter': ti['evidence'] == 'adapter',
                      'repeat_length': ti['repeat_length'],
                      'array': tuple(x for x in str(arr or '').split(',') if x),
-                     'telomere_start': telomere_start_offset(telo_side, read_len, a0, a1, ti['repeat_length'])})
+                     'telomere_start': telomere_start_offset(telo_side, read_len, a0, a1, ti['repeat_length'], edge)})
     n = 0
     for rid, ev in concordant_end_confirmation(rows).items():
         telo_info[rid]['evidence'] = ev
@@ -2335,9 +2363,12 @@ def reprocess_tsv(args):
                                               row.get('telo_side', 'end') or 'end', ref_y_primes, name_to_info,
                                               ref_arrays, args.chr_end, ref_tokens)
              for row in in_rows}
+    # The telomere edge needs the read sequences; without --reads-fasta it is estimated as before.
+    seqs = load_reads(args.reads_fasta)[0] if args.reads_fasta and os.path.exists(args.reads_fasta) else {}
     n_conc = apply_end_confirmation(telo_info, [
         (row['read_id'], row.get('telo_side', 'end'), row.get('read_length', 0), row.get('anchor_start', -1),
-         row.get('anchor_end', -1), y_new[row['read_id']]['y_prime_observed_array'])
+         row.get('anchor_end', -1), y_new[row['read_id']]['y_prime_observed_array'],
+         telomere_edge(seqs[row['read_id']], row.get('telo_side', 'end')) if row['read_id'] in seqs else None)
         for row in in_rows])
     if telo_info is not None:
         print(f'  Telomere end confirmed by concordant read ends: {n_conc} more reads')
@@ -2535,7 +2566,8 @@ def main():
                                               ref_y_primes, name_to_info, ref_arrays, args.chr_end, ref_tokens)
     n_conc = apply_end_confirmation(telo_info, [
         (rid, telo_sides[rid], len(read_seqs[rid]), anchor_info.get(rid, {}).get('anchor_start', -1),
-         anchor_info.get(rid, {}).get('anchor_end', -1), y_results[rid].get('y_prime_observed_array', ''))
+         anchor_info.get(rid, {}).get('anchor_end', -1), y_results[rid].get('y_prime_observed_array', ''),
+         telomere_edge(read_seqs[rid], telo_sides[rid]))
         for rid in read_seqs])
     if telo_info is not None:
         print(f'  Telomere end confirmed by concordant read ends: {n_conc} more reads')

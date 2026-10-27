@@ -25,6 +25,29 @@ def test_telomere_start_offset_both_orientations():
     assert af.telomere_start_offset('end', 45960, -1, -1, 170) is None
 
 
+ADAPTER = 'GCAATACGTAACTGAACGAAGTACAGGTTTTTTTTTT'      # what porechop removes after the telomere
+
+
+def test_telomere_edge_ignores_what_follows_the_telomere():
+    # subtelomere without TG / CA steps (the pipeline's lenient tract definition would read ATGCATGC as telomere)
+    anchor, subtel, telo = 'ACGTTGCA' * 630, 'AACC' * 750, 'TGTGGGTGTGGTG' * 12
+    plain = anchor + subtel + telo                       # TG read: anchor, subtelomere, telomere at the end
+    tailed = plain + ADAPTER
+    assert af.telomere_edge(plain, 'end') == af.telomere_edge(tailed, 'end') == len(anchor) + len(subtel)
+    # the old estimate counts the adapter as subtelomere; the edge does not
+    old = [af.telomere_start_offset('end', len(s), 0, len(anchor), len(telo)) for s in (plain, tailed)]
+    new = [af.telomere_start_offset('end', len(s), 0, len(anchor), len(telo), af.telomere_edge(s, 'end'))
+           for s in (plain, tailed)]
+    assert old[1] - old[0] == len(ADAPTER) and new[0] == new[1] == len(subtel)
+    # an AC read (telomere first) is the reverse complement
+    rc = lambda s: s.translate(str.maketrans('ACGT', 'TGCA'))[::-1]
+    ac = rc(tailed)
+    edge = af.telomere_edge(ac, 'beginning')
+    assert edge == len(ADAPTER) + len(telo)
+    assert af.telomere_start_offset('beginning', len(ac), len(ac) - len(anchor), len(ac), len(telo), edge) == len(subtel)
+    assert af.telomere_edge('ACGT' * 300, 'end') is None
+
+
 def test_reads_ending_together_confirm_each_other():
     reads = [read(f'r{i}', FIVE, 40750 + d) for i, d in enumerate((-20, -5, 0, 8, 30))]
     reads.append(read('adapter', FIVE, 40760, adapter=True))
