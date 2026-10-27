@@ -1492,11 +1492,79 @@ def build_reference_tokens(bed_path, name_to_info):
         return {}
 
 
+# Y' copies from RepeatMasker hits. RepeatMasker reports one copy as several hits where the copy
+# switches library entry (a recombinant Y', e.g. a 7172 ID13 5' end joined to an ID10 3' end) or
+# where a stretch reads in reverse, and hits overlapping by less than half survive the
+# de-duplication in repeatmasker_y_primes. Over the cut99.5 runs (352,421 reads with Y'), tandem
+# copies sit 1-30 bp apart (median 9) and each covers a whole library Y'; the pieces of one copy
+# abut or overlap and together span about one Y' (886 pairs within 7.8 kb, 676 of them in reads
+# called "Y' Gain" only because one copy was counted twice; a copy carrying a ~400 bp reversed
+# stretch spans 7.4 kb). A hit that is already a whole copy is never merged with a neighbour that
+# merely abuts it: a whole short Y' followed by a 1 kb piece of the next copy also fits in 7.9 kb.
+MIN_YPRIME_COPY_BP = 500          # shorter than this after merging = a fragment, not a copy
+YPRIME_SAME_BASES_OVERLAP = 30    # hits overlapping by at least this much cover the same bases
+YPRIME_ONE_COPY_FACTOR = 1.15     # x the longest library Y': the most the pieces of one copy span
+YPRIME_COMPLETE_FRACTION = 0.95   # a hit this long relative to its library entry is a whole copy
+Y_PRIME_LENGTHS = {}              # library entry name -> length (load_y_prime_lengths)
+
+
+def load_y_prime_lengths(y_prime_lib_fasta):
+    """{library entry name (header up to the first space): sequence length}."""
+    lengths, name = {}, None
+    with open(y_prime_lib_fasta) as fh:
+        for line in fh:
+            if line.startswith('>'):
+                name = line[1:].split()[0]
+                lengths[name] = 0
+            elif name is not None:
+                lengths[name] += len(line.strip())
+    return lengths
+
+
+def clean_y_prime_hits(hits, lengths=None):
+    """RepeatMasker hits -> Y' copies. Consecutive hits are one copy when they overlap by at least
+    YPRIME_SAME_BASES_OVERLAP bp, or when together they span no more than YPRIME_ONE_COPY_FACTOR x
+    the longest library Y' and neither is already a whole copy (YPRIME_COMPLETE_FRACTION of the
+    entry it matched). A merged copy takes the entry of the piece covering the most bases. Copies
+    shorter than MIN_YPRIME_COPY_BP are then dropped.
+    Returns (copies sorted by start, n_merged, n_dropped)."""
+    lengths = Y_PRIME_LENGTHS if lengths is None else lengths
+    longest = max(lengths.values()) if lengths else 0
+
+    def span(h):
+        return h['match_end'] - h['match_start'] + 1
+
+    def complete(h):
+        full = lengths.get(h['y_prime_name'])
+        return bool(full) and span(h) >= YPRIME_COMPLETE_FRACTION * full
+
+    copies, n_merged = [], 0
+    for h in sorted(hits or [], key=lambda h: h['match_start']):
+        h = dict(h)
+        pieces = [(span(h), h['y_prime_name'])]
+        if copies:
+            c = copies[-1]
+            overlap = c['match_end'] - h['match_start'] + 1
+            joint = max(c['match_end'], h['match_end']) - c['match_start'] + 1
+            if overlap >= YPRIME_SAME_BASES_OVERLAP or \
+                    (longest and joint <= YPRIME_ONE_COPY_FACTOR * longest and not complete(c) and not complete(h)):
+                c['match_end'] = max(c['match_end'], h['match_end'])
+                c['_pieces'] += pieces
+                c['y_prime_name'] = max(c['_pieces'])[1]
+                n_merged += 1
+                continue
+        h['_pieces'] = pieces
+        copies.append(h)
+    kept = [c for c in copies if span(c) >= MIN_YPRIME_COPY_BP]
+    for c in kept:
+        del c['_pieces']
+    return kept, n_merged, len(copies) - len(kept)
+
+
 def analyze_y_primes(read_id, y_prime_hits, telo_side, ref_y_primes, name_to_info, ref_arrays=None, chr_end='',
                      ref_tokens=None):
-    """Analyze Y primes for one read (RepeatMasker hits -> observed array -> comparison)."""
-    hits = y_prime_hits or []
-    hits.sort(key=lambda h: h['match_start'])
+    """Analyze Y primes for one read (RepeatMasker hits -> Y' copies -> observed array -> comparison)."""
+    hits, n_merged, n_dropped = clean_y_prime_hits(y_prime_hits)
     if telo_side == 'beginning':
         hits = hits[::-1]
 
@@ -1542,7 +1610,26 @@ def analyze_y_primes(read_id, y_prime_hits, telo_side, ref_y_primes, name_to_inf
                                            name_to_info.get(h['y_prime_name'], {}).get('id', h['y_prime_name']))
                                           for h in hits], telo_side)
     out.update(path_columns(tokens, cmp['y_prime_divergence_idx'], cmp['y_prime_recombination_status'], ref_tokens, chr_end))
+    # qc flags (popped into qc_flags by the caller)
+    out['_qc_flags'] = ';'.join((['yprime_pieces_merged'] if n_merged else []) +
+                                (['yprime_fragment_dropped'] if n_dropped else []))
     return out
+
+
+def y_prime_hits_from_row(row, name_to_info):
+    """Rebuild a read's Y' hits from its features row (y_prime_positions + y_prime_entries), so
+    --reprocess-tsv runs analyze_y_primes exactly as the RepeatMasker path does."""
+    origin_to_name = {re.sub(r'^Y_Prime_', '', info.get('origin', '')): name for name, info in name_to_info.items()}
+    entries = str(row.get('y_prime_entries', '') or '').split('|')
+    hits = []
+    for i, p in enumerate(x for x in str(row.get('y_prime_positions', '') or '').split(';') if x):
+        m = re.match(r'^(.+):(\d+)-(\d+)$', p)
+        if not m:
+            continue
+        entry = entries[i] if i < len(entries) else ''
+        hits.append({'y_prime_name': origin_to_name.get(entry, m.group(1)),
+                     'match_start': int(m.group(2)), 'match_end': int(m.group(3))})
+    return hits
 
 
 def find_compatible_ends(observed_array, name_to_info):
@@ -2137,10 +2224,13 @@ def check_reference_library(ref_y_primes, chr_end, strict):
 
 
 def reprocess_tsv(args):
-    """Re-derive the Y' comparison + reconciliation from an existing features TSV."""
+    """Re-derive the Y' calls + reconciliation from an existing features TSV. Each read's Y' hits
+    are rebuilt from y_prime_positions / y_prime_entries and go through analyze_y_primes as on the
+    RepeatMasker path."""
     print(f'  Reprocessing {args.reprocess_tsv} (mode={ATTRIBUTION_MODE})')
     features = load_bed_features(args.day0_bed, args.chr_end)
     name_to_info = build_y_prime_info(args.y_prime_lib)
+    Y_PRIME_LENGTHS.update(load_y_prime_lengths(args.y_prime_lib))
     ref_y_primes = get_reference_y_prime_order(features, name_to_info)
     check_reference_library(ref_y_primes, args.chr_end, args.strict_lib)
     ref_arrays = build_reference_arrays(name_to_info)
@@ -2167,16 +2257,22 @@ def reprocess_tsv(args):
         write_results_tsv([], args.output_tsv)
         return
 
+    in_rows = [{k: (v if not (isinstance(v, float) and pd.isna(v)) else '') for k, v in r.items()}
+               for _, r in df.iterrows()]
+    # Y' arrays first: telomere-end confirmation compares reads with each other (as in main)
+    y_new = {row['read_id']: analyze_y_primes(row['read_id'], y_prime_hits_from_row(row, name_to_info),
+                                              row.get('telo_side', 'end') or 'end', ref_y_primes, name_to_info,
+                                              ref_arrays, args.chr_end, ref_tokens)
+             for row in in_rows}
     n_conc = apply_end_confirmation(telo_info, [
-        (r['read_id'], r.get('telo_side', 'end'), r.get('read_length', 0), r.get('anchor_start', -1),
-         r.get('anchor_end', -1), '' if pd.isna(r.get('y_prime_observed_array')) else r.get('y_prime_observed_array'))
-        for _, r in df.iterrows()])
+        (row['read_id'], row.get('telo_side', 'end'), row.get('read_length', 0), row.get('anchor_start', -1),
+         row.get('anchor_end', -1), y_new[row['read_id']]['y_prime_observed_array'])
+        for row in in_rows])
     if telo_info is not None:
         print(f'  Telomere end confirmed by concordant read ends: {n_conc} more reads')
 
     rows = []
-    for _, r in df.iterrows():
-        row = {k: (v if not (isinstance(v, float) and pd.isna(v)) else '') for k, v in r.items()}
+    for row in in_rows:
         spacer_result = {k: row[k] for k in row if k.startswith('spacer_')}
         x_result = {k: row[k] for k in row if k.startswith('x_element_')}
         if not spacer_in_library:
@@ -2185,13 +2281,9 @@ def reprocess_tsv(args):
             x_result = mark_axis_not_in_library(x_result, 'x_element')
         row.update(spacer_result)
         row.update(x_result)
-        observed = [x for x in str(row.get('y_prime_observed_array', '') or '').split(',') if x]
-        cmp = compare_y_prime_arrays(observed, ref_y_primes, name_to_info, ref_arrays, args.chr_end)
         y_result = {k: row[k] for k in row if k.startswith('y_prime_')}
-        y_result.update(cmp)
-        tokens = ypath.read_tokens_from_positions(row.get('y_prime_positions', ''), row.get('telo_side', 'end'))
-        y_result.update(path_columns(tokens, cmp['y_prime_divergence_idx'], cmp['y_prime_recombination_status'],
-                                     ref_tokens, args.chr_end))
+        y_result.update(y_new[row['read_id']])
+        y_qc = y_result.pop('_qc_flags', '')
         # supplementary evidence was only ever recorded as 'supplementary=chrN' in the detail string
         supp = re.findall(r'supplementary=(chr\d+[LR]?)', str(row.get('cross_feature_detail', '') or ''))
         telo_side = row.get('telo_side', 'end')
@@ -2203,7 +2295,7 @@ def reprocess_tsv(args):
         row.update(y_result)
         row.update(rec)
         row.update(c8_columns(rid, telo_info, telo_side, read_len, y_result))
-        row['qc_flags'] = merge_qc_flags(row.get('qc_flags', ''), extra_qc, *end_qc_flags)
+        row['qc_flags'] = merge_qc_flags(row.get('qc_flags', ''), extra_qc, y_qc, *end_qc_flags)
         rows.append(row)
     os.makedirs(os.path.dirname(args.output_tsv) or '.', exist_ok=True)
     write_results_tsv(rows, args.output_tsv)
@@ -2255,6 +2347,7 @@ def main():
     # Load BED features and Y prime info
     features = load_bed_features(args.day0_bed, args.chr_end)
     name_to_info = build_y_prime_info(args.y_prime_lib)
+    Y_PRIME_LENGTHS.update(load_y_prime_lengths(args.y_prime_lib))
     ref_y_primes = get_reference_y_prime_order(features, name_to_info)
     print(f'  BED: {len(features)} features, {len(ref_y_primes)} Y primes for {args.chr_end}')
     check_reference_library(ref_y_primes, args.chr_end, args.strict_lib)
@@ -2411,6 +2504,7 @@ def main():
         if not expected_x_id:
             x_result = mark_axis_not_in_library(x_result, 'x_element')
         y_result = y_results[read_id]
+        y_qc = y_result.pop('_qc_flags', '')
 
         # Spacer chunk walk. The "spacer" library is made of 50 kb subtelomere
         # sections that also contain Y' sequence, and the read was chunked end
@@ -2464,7 +2558,7 @@ def main():
         row.update(y_result)
         row.update(reconciliation)
         row.update(c8_columns(read_id, telo_info, telo_side, read_len, y_result))
-        row['qc_flags'] = merge_qc_flags(extra_qc, *end_qc_flags)
+        row['qc_flags'] = merge_qc_flags(extra_qc, y_qc, *end_qc_flags)
         rows.append(row)
 
     # Write output
