@@ -125,6 +125,11 @@ def extract_supplementary_info(bam_path, chr_end, read_headers):
     For each read, find supplementary alignments and record the contig(s)
     they map to. This is supplementary evidence for cross-feature reconciliation.
 
+    supplementary_alignments lists every supplementary alignment, longest first, as
+    contig:start-end:mapq:aligned_bp (0-based half-open reference span); analyze_features.py
+    decides which of them may vote (a unique placement inside some chromosome end).
+    supplementary_contigs keeps the older contig-only summary (primary contig excluded).
+
     Returns list of row dicts.
     """
     results = []
@@ -157,11 +162,14 @@ def extract_supplementary_info(bam_path, chr_end, read_headers):
             primary_mapq = primary.mapping_quality
 
         # Supplementary contigs (deduplicated, ordered by alignment length)
-        supp_contigs = []
+        supp_contigs, supp_alns = [], []
         for s in sorted(supplementaries,
                         key=lambda a: a.query_alignment_length or 0,
                         reverse=True):
             contig = s.reference_name or ''
+            if contig:
+                supp_alns.append(f'{contig}:{s.reference_start}-{s.reference_end}:'
+                                 f'{s.mapping_quality}:{s.query_alignment_length or 0}')
             if contig and contig not in supp_contigs and contig != primary_contig:
                 supp_contigs.append(contig)
 
@@ -173,6 +181,7 @@ def extract_supplementary_info(bam_path, chr_end, read_headers):
             'primary_mapq': primary_mapq,
             'supplementary_contigs': ';'.join(supp_contigs),
             'n_supplementary': len(supp_contigs),
+            'supplementary_alignments': ';'.join(supp_alns),
         })
 
     return results

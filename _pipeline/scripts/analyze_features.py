@@ -37,6 +37,7 @@ import pandas as pd
 
 import yprime_path as ypath
 
+from label_bed import read_label_bed
 from recombination_utils import (
     load_bed_features,
     telo_side_from_header,
@@ -1696,6 +1697,62 @@ def _empty_votes():
     return defaultdict(float)
 
 
+# A supplementary alignment votes only when minimap2 placed it uniquely (shared subtelomeric blocks,
+# Y' copies of one group and telomere repeats get MAPQ 0-20) and inside a chromosome end's labelled
+# region (anchor -> tip), which also tells the arm: chr11R can support a chr11L read, where the
+# contig name alone ('chr11') could never vote for the read's own chromosome.
+SUPP_MIN_MAPQ = 20
+
+
+def end_regions(day0_bed):
+    """{contig: [(start, end, chr_end)]}: each end's span from its anchor to the contig tip."""
+    regions = {}
+    for r in read_label_bed(day0_bed):
+        m = re.match(r'(chr\d+)([LR])_anchor$', r['name'])
+        if not m:
+            continue
+        span = (0, r['end']) if m.group(2) == 'L' else (r['start'], 10 ** 12)
+        regions.setdefault(r['contig'], []).append((span[0], span[1], m.group(1) + m.group(2)))
+    return regions
+
+
+def supplementary_ends(alignments, regions, chr_end):
+    """Ends the read's supplementary alignments name, longest first. alignments: the
+    'contig:start-end:mapq:aligned_bp' entries run_alignment.py writes. Kept: MAPQ >= SUPP_MIN_MAPQ,
+    overlapping one end's region, not the read's own end."""
+    out = []
+    for a in str(alignments or '').split(';'):
+        m = re.match(r'^(.+):(\d+)-(\d+):(\d+):\d+$', a)
+        if not m or int(m.group(4)) < SUPP_MIN_MAPQ:
+            continue
+        contig, s, e = m.group(1), int(m.group(2)), int(m.group(3))
+        for rs, re_, ce in regions.get(contig, regions.get(contig.replace('_extended', ''), [])):
+            if s < re_ and rs < e and ce != chr_end and ce not in out:
+                out.append(ce)
+    return out
+
+
+def load_supplementary(alignment_tsv, day0_bed, chr_end):
+    """{read_id: [ends]} from a step-10 alignment TSV. An older TSV without supplementary_alignments
+    gives the contig names as before (arm-less, unfiltered)."""
+    supp = {}
+    if not alignment_tsv or not os.path.exists(alignment_tsv):
+        return supp
+    try:
+        df = pd.read_csv(alignment_tsv, sep='\t', dtype=str, keep_default_na=False)
+    except pd.errors.EmptyDataError:      # an end without reads (run_alignment writes a lone newline)
+        return supp
+    if 'supplementary_alignments' in df.columns:
+        regions = end_regions(day0_bed)
+        for rid, a in zip(df['read_id'], df['supplementary_alignments']):
+            supp[rid] = supplementary_ends(a, regions, chr_end)
+    else:
+        print(f'  NOTE: {alignment_tsv} predates supplementary_alignments; supplementary contigs vote unfiltered')
+        for rid, c in zip(df['read_id'], df.get('supplementary_contigs', [''] * len(df))):
+            supp[rid] = [x for x in c.split(';') if x]
+    return supp
+
+
 def reconcile_features_v2(spacer_result, x_element_result, y_prime_result, supp_contigs, chr_end, telo_info=None):
     """v2 reconciliation: weighted votes from spacer / Y' fingerprint /
     x-element / supplementary; arm-less evidence cannot out-vote an
@@ -1940,10 +1997,10 @@ def reconcile_features_v2(spacer_result, x_element_result, y_prime_result, supp_
         axis_evidence.append(('x_element', axis_source['x_element'],
                               max(0.0, min(1.0, x_conf)) * DONOR_EVIDENCE['x_element_scale']))
     # Supplementary alignments still vote (above) but are not donor EVIDENCE here: subtelomeric
-    # sequence is shared across ends, so a split alignment to another chromosome is not
-    # specific, and a hit to the read's own chromosome is ignored by design -- counting them
-    # would systematically favour between-chromosome donors over same-chromosome ones
-    # (7172 chr11L -> chr11R could never earn supplementary support).
+    # sequence is shared across ends, so even a uniquely placed split alignment says less about
+    # the donor than the read's own spacer / X / Y' axes. (Until October 2026 they were also
+    # arm-less, so a hit to the read's own chromosome never counted and 7172 chr11L -> chr11R
+    # could not earn supplementary support; supplementary_ends now resolves the arm.)
     if y_has_recomb and not is_loss:
         if y_self:
             n_self = max(y_fp_len, len(y_gained), 1)
@@ -2243,6 +2300,8 @@ def reprocess_tsv(args):
     features = load_bed_features(args.day0_bed, args.chr_end)
     name_to_info = build_y_prime_info(args.y_prime_lib)
     Y_PRIME_LENGTHS.update(load_y_prime_lengths(args.y_prime_lib))
+    supp_info = (load_supplementary(args.alignment_tsv, args.day0_bed, args.chr_end)
+                 if args.alignment_tsv and os.path.exists(args.alignment_tsv) else None)
     ref_y_primes = get_reference_y_prime_order(features, name_to_info)
     check_reference_library(ref_y_primes, args.chr_end, args.strict_lib)
     ref_arrays = build_reference_arrays(name_to_info)
@@ -2296,8 +2355,12 @@ def reprocess_tsv(args):
         y_result = {k: row[k] for k in row if k.startswith('y_prime_')}
         y_result.update(y_new[row['read_id']])
         y_qc = y_result.pop('_qc_flags', '')
-        # supplementary evidence was only ever recorded as 'supplementary=chrN' in the detail string
-        supp = re.findall(r'supplementary=(chr\d+[LR]?)', str(row.get('cross_feature_detail', '') or ''))
+        if supp_info is not None:
+            supp = supp_info.get(row['read_id'], [])
+        else:
+            # without the alignment TSV the supplementary evidence is only the 'supplementary=chrN'
+            # left in the detail string
+            supp = re.findall(r'supplementary=(chr\d+[LR]?)', str(row.get('cross_feature_detail', '') or ''))
         telo_side = row.get('telo_side', 'end')
         read_len = int(row.get('read_length', 0) or 0)
         rid = row['read_id']
@@ -2371,13 +2434,7 @@ def main():
         print(f'  Telomere/probe info loaded for {len(telo_info)} reads')
 
     # Load supplementary alignment info from step 10
-    supp_info = {}
-    if os.path.exists(args.alignment_tsv) and os.path.getsize(args.alignment_tsv) > 0:
-        df_aln = pd.read_csv(args.alignment_tsv, sep='\t')
-        for _, row in df_aln.iterrows():
-            rid = row.get('read_id', '')
-            contigs = str(row.get('supplementary_contigs', ''))
-            supp_info[rid] = contigs.split(';') if contigs and contigs != 'nan' else []
+    supp_info = load_supplementary(args.alignment_tsv, args.day0_bed, args.chr_end)
 
     # Load clustered x-element library metadata once (cheap)
     x_cluster_info = build_x_element_info(args.x_element_lib)
