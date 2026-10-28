@@ -179,9 +179,12 @@ rule extract_recombination_events:
 # collapses reads into distinct gained arrays (the events table, also the input of the
 # across-timepoint step run_pipeline.py runs after the last sample), and draws a
 # not-to-scale schematic of its onion-skin and possible onion-skin reads, one PNG per end
-# that has any.
+# that has any, with the end's day-0 structure on top and a red bar where each read departs from it.
 rule onion_skin:
-    input: expand(f"{RECOMB_DIR}/{BASE}_{{ce}}_features.tsv", ce=CHROM_ENDS)
+    input:
+        features    = expand(f"{RECOMB_DIR}/{BASE}_{{ce}}_features.tsv", ce=CHROM_ENDS),
+        day0_bed    = DAY0_BED,
+        y_prime_lib = Y_PRIME_LIB,
     output:
         summary = f"{RESULTS}/recombination_events/{BASE}_onion_skin_summary.tsv",
         events  = f"{RESULTS}/recombination_events/{BASE}_onion_skin_events.tsv",
@@ -191,6 +194,7 @@ rule onion_skin:
         base_name  = BASE,
         plots_dir  = f"{GRAPH_DIR}/onion_skin",
         read_ids   = f"{GRAPH_DIR}/onion_skin/{BASE}_gain_like_read_ids.txt",
+        y_prime_id_level = config.get("y_prime_id_level", "family"),
     threads: 1
     shell:
         """
@@ -200,7 +204,9 @@ rule onion_skin:
             --events-out {output.events}
         python _pipeline/scripts/plot_yprime_copies.py \
             {params.recomb_dir} {params.base_name} {params.plots_dir} \
-            --schematic --reads {params.read_ids} --tiers {output.events} --onion-only
+            --schematic --reads {params.read_ids} --tiers {output.events} --onion-only \
+            --day0-bed {input.day0_bed} --y-prime-lib {input.y_prime_lib} \
+            --y-prime-id-level {params.y_prime_id_level}
         touch {output.marker}
         """
 

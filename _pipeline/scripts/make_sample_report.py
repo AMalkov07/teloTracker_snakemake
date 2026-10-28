@@ -1008,7 +1008,8 @@ def render_sample(data):
                    'reading is weak; they are kept out of the repeat count. <b>Arrays</b> count distinct '
                    'gained arrays: reads with the same Y&prime; IDs and every ITS within 8 bp are one array, '
                    'so a clone is counted once. Circles are graded strong / moderate / weak; '
-                   '<b>unassigned</b> circles have no named donor. Click an end for a schematic of its onion-skin and possible onion-skin reads (ends without any have none).</p>')
+                   '<b>unassigned</b> circles have no named donor. Click an end for a schematic of its onion-skin and possible onion-skin reads (ends without any have none): '
+                   'the end&rsquo;s day-0 structure is drawn on top, and a red bar on each read marks the first copy that differs from day 0.</p>')
         out.append('<div class="scroll"><table class="sortable"><thead><tr><th>end</th><th>gain-like</th>'
                    '<th>arrays</th><th>&ge;2 Y&prime;</th><th>1 donor</th><th>multi-donor</th>'
                    '<th>named repeats</th><th>(arrays)</th><th>unconfirmed</th>'
