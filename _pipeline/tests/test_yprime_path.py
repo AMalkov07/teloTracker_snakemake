@@ -15,9 +15,10 @@ def P(tokens, self_end='chr2L'):
 
 
 def test_read_tokens_orientation():
-    assert yp.read_tokens_from_positions('ID2:100-5600;ID1:5763-12400', 'end') == [('ID2', 163), ('ID1', None)]
+    # RepeatMasker hits are 1-based inclusive: 5601..5762 lie between the hits = 162 bp
+    assert yp.read_tokens_from_positions('ID2:100-5600;ID1:5763-12400', 'end') == [('ID2', 162), ('ID1', None)]
     # telomere at the beginning: hits are in decreasing coordinate along anchor->telomere
-    assert yp.read_tokens_from_positions('ID1:100-6700;ID2:6863-12300', 'beginning') == [('ID2', 163), ('ID1', None)]
+    assert yp.read_tokens_from_positions('ID1:100-6700;ID2:6863-12300', 'beginning') == [('ID2', 162), ('ID1', None)]
 
 
 def test_its_separates_identical_id_runs():
@@ -92,8 +93,29 @@ def test_circle_support_levels():
 
 
 def test_its_tolerance():
-    assert P([('ID1', 15), ('ID1', 6), ('ID1', None)])['primary_donor'] == 'chr4R'      # within tolerance
-    assert P([('ID1', 30), ('ID1', 30), ('ID1', None)])['primary_donor'] != 'chr4R'    # outside
+    p = P([('ID1', 15), ('ID1', 6), ('ID1', None)])
+    assert p['primary_donor'] == 'chr4R' and p['its_verified'] == 2                     # within ITS_TOL
+    p = P([('ID1', 25), ('ID1', 25), ('ID1', None)])
+    assert p['primary_donor'] == 'chr4R' and p['its_verified'] == 0                     # near miss: kept, not verified
+    assert P([('ID1', 35), ('ID1', 35), ('ID1', None)])['primary_donor'] != 'chr4R'     # beyond ITS_BREAK
+
+
+def test_straight_piece_beats_circle():
+    # chr4R copies 3-7 (ITS 10, 171, 172, 10) read with an 18-bp last ITS: one straight piece, not a
+    # chr4R[4-6] circle (the 2026-11 6991 day-0 chr7R read that was called onion skin)
+    p = P([('ID1', 10), ('ID1', 172), ('ID1', 172), ('ID1', 18), ('ID1', None)])
+    assert p['n_segments'] == 1 and not p['circles'], yp.format_path(p)
+    assert yp.format_path(p) == 'chr4R[3-7]:ID1,ID1,ID1,ID1,ID1'
+    # more copies of one ID than any donor holds in a row still needs a circle
+    p = P([('ID2', 175), ('ID2', 175), ('ID2', 175), ('ID2', None)])
+    assert p['circles'] and p['circles'][0]['donor'] == 'chr14L', yp.format_path(p)
+
+
+def test_circle_junctions_strict():
+    # junctions 40 and 52 differ by 12 (> ITS_TOL): the repeat stops there, even though a 12-bp
+    # difference would not break a straight piece
+    p = P([('ID1', 40), ('ID2', 163), ('ID1', 52), ('ID2', 163), ('ID1', None)])
+    assert not any(s['mode'] == 'circ' and s['len'] >= 4 for s in p['segments']), yp.format_path(p)
 
 
 if __name__ == '__main__':

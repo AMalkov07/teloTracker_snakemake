@@ -226,7 +226,7 @@ for f in sorted(glob.glob(f"{feat_dir}/{base}_chr*_features.tsv")):
                 ax.barh(y, BW, left=x, height=0.62, color=id_color(idn), edgecolor="black", linewidth=0.5)
                 ax.text(x+BW/2, y, idn, ha="center", va="center", fontsize=6, color="white", fontweight="bold"); x+=BW
                 if j < len(r["copies"])-1:
-                    its=r["copies"][j+1][1]-b
+                    its=r["copies"][j+1][1]-b-1   # 1-based inclusive hit coordinates
                     ax.barh(y, GAP, left=x, height=0.62, color=ITS_COLOR, edgecolor="none")
                     ax.text(x+GAP/2, y+0.36, str(its), ha="center", va="bottom", fontsize=6, color="#333333"); x+=GAP
             if 0 <= r["div"] <= len(r["copies"]):                 # where the read departs from day 0

@@ -109,15 +109,22 @@ the most interesting class of event, **Y'-only gains**:
    `axes_not_in_day0_library` lists them and the sample report shows n/a. (Before 2026-10-19
    every X hit at such an end was a `full_switch`, and every spacer chunk a switch.)
 8. **(ID, ITS) path** (`yprime_path.py`). Every Y' array is written as (variant ID, length of
-   the ITS that follows) tokens; ITS lengths measured from the RepeatMasker hit gaps reproduce
-   the reference ITS to ±2 bp, so they separate ends whose Y' IDs are identical (a run of long
-   Y' with 10-bp ITS is chr4R, with ~172-bp ITS chr12R). The gained part of the read is parsed
+   the ITS that follows) tokens. Read ITS are the gaps between RepeatMasker hits (1-based
+   inclusive, so next_start − prev_end − 1; until November 2026 they were 1 bp too long). On
+   reads whose IDs equal their own end's day-0 array, 84 % of read ITS equal the reference to
+   ±2 bp, 94 % to ±8 bp and 97 % to ±20 bp, so ITS separate ends whose Y' IDs are identical
+   when their ITS differ clearly (a run of long Y' with 10-bp ITS is chr4R, with ~172-bp ITS
+   chr12R). ITS are a tie-breaker: within `ITS_TOL` (8 bp) an ITS is verified; up to
+   `ITS_BREAK` (20 bp) a near miss keeps the copies in one piece but is not verified; only a
+   larger difference rules the piece out. The gained part of the read is parsed
    into the fewest donor segments that explain it (dynamic programme over all splits, not a
    greedy longest-first walk); each segment is a piece of one end's array, either linear or as
    a circle copied in tandem (any phase; the junction ITS must be the same at every repeat and,
    when it equals the ITS flanking the piece in the donor, it counts as verified — real chr13L
-   circles carry chr13L's 152/163-bp ITS at their junctions). Linear explanations are
-   preferred over circles at equal evidence. Each piece is reported with its copy positions in
+   circles carry chr13L's 152/163-bp ITS at their junctions). A circle's junction ITS must agree
+   with each other within `ITS_TOL`: a circle is an extra event and needs clean evidence. One
+   straight (linear) piece beats a circle covering the same copies whatever the ITS-verified
+   counts, so a circle is only called when no single straight piece of a donor explains them. Each piece is reported with its copy positions in
    the donor (`chr13L[1-2]`), and each circle with a support level: `strong` = more copies
    than the donor array holds (no single copy can produce it), `weak` = one verbatim copy of
    the donor explains it equally well (the linear reading is given as `alt`), `moderate` =
@@ -126,7 +133,7 @@ the most interesting class of event, **Y'-only gains**:
    only `tentative` (`chr13L?[1]`) and never names the donor. Output: `y_prime_path` (e.g.
    `chr13L[1-2]:ID2,ID1,ID2,ID1,ID2(circ x2.5 strong) > chr4R[1-2]:ID1,ID1`),
    `y_prime_path_primary_donor`, `y_prime_path_circles` (`chr13L[1-2]:ID2,ID1x2.5:strong`),
-   ITS verified/checked counts. ITS are compared by length only (±8 bp), not by sequence. The
+   ITS verified/checked counts. ITS are compared by length only, not by sequence. The
    path's primary donor is used as the Y' vote when the ID-only fingerprint is not unique (ITS
    as tie-breaker): on 7302 day 5 it resolves ~40 additional multi-Y' gains on top of the 100
    resolved by IDs alone. `verification/path_report.py` tabulates donors and circles;

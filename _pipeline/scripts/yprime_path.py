@@ -6,8 +6,10 @@ Tokens. A Y' array is a sequence of (id, its) tokens: the Y' variant ID and the
 length of the interstitial telomeric sequence (ITS) that follows it, or None for
 the last copy. Reference tokens come from the day-0 BED (ITS_<end>_Y_Prime_n-m
 features) + the Y' library (ID per position); read tokens from the RepeatMasker
-hit coordinates (gap between consecutive hits), which reproduce the reference
-ITS to +-2 bp.
+hit coordinates (1-based inclusive, so an ITS is next_start - prev_end - 1). On reads
+whose Y' IDs equal their own end's day-0 array, 84 % of read ITS equal the reference
+to +-2 bp, 94 % to +-8 bp and 97 % to +-20 bp (long ~170-bp ITS spread more than
+short ~10-bp ones), with a long tail (2026-11 cut99.5 runs, 35,161 ITS).
 
 Templates. Every contiguous piece R[j..k] of an end's array can donate
   linear   : R[j], R[j+1], ..., R[k]           (BIR / gene conversion)
@@ -15,18 +17,27 @@ Templates. Every contiguous piece R[j..k] of an end's array can donate
              R[j..k] R[j..k] ... starting at any phase; the ITS at the
              wrap-around junction is unconstrained (it is new sequence)
 Two tokens match when the IDs are equal and, for every ITS that is internal to
-the template, |its_read - its_ref| <= ITS_TOL.
+the template, |its_read - its_ref| <= ITS_BREAK; the ITS counts as verified when
+it is also within ITS_TOL. ITS are a tie-breaker, so only a clear mismatch
+(> ITS_BREAK) stops a template: a near miss keeps the copies in one piece but
+earns no verification. A circle is held to the strict tolerance: its junction
+ITS must agree with each other within ITS_TOL, because a circle is an extra
+event and needs clean evidence.
 
 Parse. Dynamic programme over the read tokens: cover them with the fewest
 segments (lexicographic: n_segments, n_ambiguous, -n_ITS_verified), each
-segment being one template match. Per segment the donor is the end that gives
+segment being one template match. One straight (linear) piece beats a circle
+covering the same copies whatever their ITS-verified counts, so a circle is
+only called when no single straight piece of a donor explains those copies.
+Per segment the donor is the end that gives
 that match; several ends giving the same match are reported together as an
 ambiguous segment. The read's own end is a donor like any other, and a segment
 explained by the own end is labelled 'self'.
 """
 import re
 
-ITS_TOL = 8          # bp; read ITS gaps reproduce the reference to +-2 bp (occasional +-10 outliers)
+ITS_TOL = 8          # bp; within this a read ITS verifies the reference ITS (94 % of read ITS)
+ITS_BREAK = 20       # bp; beyond this the ITS rules the template out (97 % of read ITS are within)
 MAX_TOKENS = 40
 
 
@@ -49,11 +60,12 @@ def read_tokens_from_positions(pos_str, telo_side):
 
 
 def read_tokens_from_hits(hits, telo_side):
-    """hits: iterable of (start, end, id) on the read (any order)."""
+    """hits: iterable of (start, end, id) on the read (any order), RepeatMasker 1-based inclusive
+    coordinates, so the ITS between two hits is next_start - prev_end - 1 bp."""
     hits = sorted(hits)
     if not hits:
         return []
-    gaps = [hits[i + 1][0] - hits[i][1] for i in range(len(hits) - 1)]
+    gaps = [hits[i + 1][0] - hits[i][1] - 1 for i in range(len(hits) - 1)]
     ids = [h[2] for h in hits]
     if telo_side == 'beginning':          # read runs telomere -> anchor; flip to anchor -> telomere
         ids, gaps = ids[::-1], gaps[::-1]
@@ -75,7 +87,7 @@ def build_reference_tokens(bed_path, location_to_id):
             continue
         m = re.match(r'ITS_(chr\d+[LR]?)_Y_Prime_(\d+)-(\d+)$', name)
         if m:
-            length = int(p[5]) if len(p) > 5 and p[5].isdigit() else int(p[2]) - int(p[1]) + 1
+            length = int(p[5]) if len(p) > 5 and p[5].isdigit() else int(p[2]) - int(p[1])   # 0-based half-open
             its.setdefault(m.group(1), {})[(int(m.group(2)), int(m.group(3)))] = length
     out = {}
     for ce, positions in yp.items():
@@ -94,9 +106,11 @@ def build_reference_tokens(bed_path, location_to_id):
 # ---------------------------------------------------------------------------
 
 def _its_ok(read_its, ref_its):
+    """(the template continues, the ITS is verified)."""
     if read_its is None or ref_its is None:
         return True, 0
-    return abs(read_its - ref_its) <= ITS_TOL, 1
+    d = abs(read_its - ref_its)
+    return d <= ITS_BREAK, int(d <= ITS_TOL)
 
 
 def match_template(tokens, i, ref, j, k, circular, phase=0):
@@ -180,12 +194,12 @@ def _best_by_length(cands_i):
     by_L = {}
     for L, v, ce, mode, unit, piece in cands_i:
         by_L.setdefault(L, []).append((v, ce, mode, unit, piece))
-    # parsimony: when a linear (verbatim) match explains a segment as well as a
-    # circle does, the circle explanations are dropped
+    # parsimony: one straight (verbatim) piece beats a circle covering the same copies,
+    # whatever the ITS-verified counts. ITS only rule a straight piece out when they clearly
+    # disagree (> ITS_BREAK), and then no linear candidate of that length exists.
     for L, lst in by_L.items():
-        vmax = max(v for v, *_ in lst)
-        if any(mode == 'lin' and v == vmax for v, ce, mode, unit, piece in lst):
-            by_L[L] = [x for x in lst if not (x[2] == 'circ' and x[0] == vmax)]
+        if any(mode == 'lin' for v, ce, mode, unit, piece in lst):
+            by_L[L] = [x for x in lst if x[2] != 'circ']
     return by_L
 
 
