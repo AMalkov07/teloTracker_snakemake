@@ -58,8 +58,9 @@ def test_circle_junction_rules():
     p = P([('ID1', 10), ('ID1', 10), ('ID1', 10), ('ID1', 10), ('ID1', 10), ('ID1', None)])
     assert p['circles'] and p['segments'][0]['donor'] == 'chr4R' and p['segments'][0]['tag'] == 'tentative'
     assert p['primary_donor'] == ''                            # a one-copy circle never names the donor outright
-    # inconsistent junctions break the repeat
-    p = P([('ID2', 163), ('ID1', 40), ('ID2', 163), ('ID1', 120), ('ID2', 163), ('ID1', None)])
+    # inconsistent junctions break the repeat (60 is also far from every chr13L ITS, so no phase
+    # can treat it as a noisy internal ITS: |60 - 152| > 35 % of 152)
+    p = P([('ID2', 163), ('ID1', 40), ('ID2', 163), ('ID1', 60), ('ID2', 163), ('ID1', None)])
     assert p['n_segments'] >= 2
     # a run of one ID with a 172-bp junction: chr4R, chr12R and chr14L all carry ID1 with a
     # ~172-bp ITS, so a single-copy circle stays ambiguous among them (and chr5R etc. drop out)
@@ -98,6 +99,23 @@ def test_its_tolerance():
     p = P([('ID1', 25), ('ID1', 25), ('ID1', None)])
     assert p['primary_donor'] == 'chr4R' and p['its_verified'] == 0                     # near miss: kept, not verified
     assert P([('ID1', 35), ('ID1', 35), ('ID1', None)])['primary_donor'] != 'chr4R'     # beyond ITS_BREAK
+
+
+def test_its_break_scales_with_its_length():
+    # a long ITS read 50 bp off is noise: chr12R copies 2-5 stay one straight piece (unverified there)
+    p = P([('ID1', 170), ('ID1', 122), ('ID1', 172), ('ID1', None)])
+    assert p['n_segments'] == 1 and p['primary_donor'] == 'chr12R', yp.format_path(p)
+    # a short 10-bp ITS read as 35 bp is not: beyond 20 bp no straight chr4R piece explains it
+    p = P([('ID1', 10), ('ID1', 35), ('ID1', 10), ('ID1', None)])
+    assert not (p['n_segments'] == 1 and not p['circles']), yp.format_path(p)
+
+
+def test_ambiguous_circle_longer_than_any_array_is_strong():
+    p = P([('ID1', 172)] * 9 + [('ID1', None)])               # 10 copies; chr4R holds 7, chr12R 6, chr14L 5
+    seg = p['segments'][0]
+    assert seg['tag'] == 'ambiguous' and seg['mode'] == 'circ' and seg['circle_support'] == 'strong', yp.format_path(p)
+    p = P([('ID1', 172)] * 6 + [('ID1', None)])               # 7 copies: chr4R could hold them -> no support
+    assert p['segments'][0]['circle_support'] == '', yp.format_path(p)
 
 
 def test_straight_piece_beats_circle():

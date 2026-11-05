@@ -61,6 +61,41 @@ def test_ambiguous_donor_circle_is_unconfirmed_not_named():
     assert s['n_circle'] == 0 and s['n_circle_unassigned'] == 1
 
 
+def test_ambiguous_strong_circle_is_named():
+    # 16 ID1 copies, more than chr12R or chr4R holds: a repeat whichever end it came from
+    p = 'chr12R|chr4R:' + ','.join(['ID1'] * 16) + '(circ x8.0 strong)'
+    assert oss.repeat_tier(oss.parse_segments(p)) == (oss.NAMED, 'chr12R|chr4R')
+    s = oss.summarise([row(p, 'chr12R|chr4R:ID1,ID1x8.0:strong')])
+    assert s['n_named_repeat'] == 1 and s['n_unconfirmed_repeat'] == 0
+
+
+REF14 = {'chr14L': [('ID6', 169), ('ID2', 172), ('ID7', 175), ('ID7', 175), ('ID7', None)],
+         'chr8L': [('ID9', None)]}
+
+
+def two_id7(its, read_id):
+    """chr8L read: its own ID9, then two ID7 whose ITS is `its` (chr14L has 175 between its ID7s).
+    positions() gaps are next_start - prev_end, one more than the ITS."""
+    return row('chr14L[3-4]:ID7,ID7', gained='ID7,ID7', read_id=read_id,
+               positions=positions([('ID9', 173), ('ID7', its + 1), ('ID7', None)]))
+
+
+def test_reproduced_off_length_its_is_a_repeat():
+    # 147 vs 175: noise on one read (one straight chr14L piece), real when two reads carry it
+    one = [two_id7(147, 'r1')]
+    ev = oss.describe_event(oss.collapse_events(one)[0], 'chr8L', 1, REF14)
+    assert ev['tier'] == oss.NONE and ev['tier_basis'] == 'path'
+    two = [two_id7(147, 'r1'), two_id7(150, 'r2')]
+    ev = oss.describe_event(oss.collapse_events(two)[0], 'chr8L', 1, REF14)
+    assert ev['tier'] == oss.NAMED and ev['tier_basis'] == 'reproduced_its' and ev['repeat_donor'] == 'chr14L', ev
+    s = oss.summarise(two, [ev])
+    assert s['n_named_repeat'] == 2 and s['n_named_repeat_events'] == 1
+    # the day-0 ITS itself (175 within ITS_TOL) is one straight piece however many reads carry it
+    same = [two_id7(176, 'r1'), two_id7(174, 'r2')]
+    ev = oss.describe_event(oss.collapse_events(same)[0], 'chr8L', 1, REF14)
+    assert ev['tier'] == oss.NONE
+
+
 def test_weak_circle_alone_is_unconfirmed():
     s = oss.summarise([row('self[3]:ID1,ID1,ID1,ID1(circ x4.0 weak | alt chr14L[3-6])')])
     assert s['n_named_repeat'] == 0 and s['n_unconfirmed_repeat'] == 1

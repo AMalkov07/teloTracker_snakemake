@@ -201,7 +201,9 @@ rule onion_skin:
         mkdir -p {params.plots_dir}
         python _pipeline/scripts/onion_skin_summary.py \
             {params.base_name} {params.recomb_dir} {output.summary} {params.read_ids} \
-            --events-out {output.events}
+            --events-out {output.events} \
+            --day0-bed {input.day0_bed} --y-prime-lib {input.y_prime_lib} \
+            --y-prime-id-level {params.y_prime_id_level}
         python _pipeline/scripts/plot_yprime_copies.py \
             {params.recomb_dir} {params.base_name} {params.plots_dir} \
             --schematic --reads {params.read_ids} --tiers {output.events} --onion-only \

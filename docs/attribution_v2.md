@@ -115,8 +115,14 @@ the most interesting class of event, **Y'-only gains**:
    ±2 bp, 94 % to ±8 bp and 97 % to ±20 bp, so ITS separate ends whose Y' IDs are identical
    when their ITS differ clearly (a run of long Y' with 10-bp ITS is chr4R, with ~172-bp ITS
    chr12R). ITS are a tie-breaker: within `ITS_TOL` (8 bp) an ITS is verified; up to
-   `ITS_BREAK` (20 bp) a near miss keeps the copies in one piece but is not verified; only a
-   larger difference rules the piece out. The gained part of the read is parsed
+   max(`ITS_BREAK` 20 bp, `ITS_BREAK_REL` 35 % of the reference ITS) — 20 bp for the short
+   ~10-bp ITS, ~60 bp for the long ~170-bp ones, which covers 99.4 % of long read ITS on
+   unchanged reads — a near miss keeps the copies in one piece but is not verified; only a
+   larger difference rules the piece out. A difference that one read shows is treated as
+   noise; when two or more reads carry the same array with the same off-length ITS,
+   `onion_skin_summary.py` re-parses that event with the flat 20-bp break
+   (`parse_path_strict`) and counts it as a named repeat if that gives one (events column
+   `tier_basis` = `reproduced_its`). The gained part of the read is parsed
    into the fewest donor segments that explain it (dynamic programme over all splits, not a
    greedy longest-first walk); each segment is a piece of one end's array, either linear or as
    a circle copied in tandem (any phase; the junction ITS must be the same at every repeat and,
@@ -130,7 +136,10 @@ the most interesting class of event, **Y'-only gains**:
    the donor explains it equally well (the linear reading is given as `alt`), `moderate` =
    otherwise (a two-piece linear reading, i.e. two events or a whole-array circle, is shown as
    `alt` when it exists). A piece of a single Y' copy whose ID exists at more than one end is
-   only `tentative` (`chr13L?[1]`) and never names the donor. Output: `y_prime_path` (e.g.
+   only `tentative` (`chr13L?[1]`) and never names the donor. A circle that several ends
+   explain equally (`chr12R|chr4R`) is `strong` when it holds more copies than any of their
+   arrays: no single straight copy of any of them can produce it, so `onion_skin_summary.py`
+   counts it as a repeat whatever its donor (repeat_donor is the ambiguous set). Output: `y_prime_path` (e.g.
    `chr13L[1-2]:ID2,ID1,ID2,ID1,ID2(circ x2.5 strong) > chr4R[1-2]:ID1,ID1`),
    `y_prime_path_primary_donor`, `y_prime_path_circles` (`chr13L[1-2]:ID2,ID1x2.5:strong`),
    ITS verified/checked counts. ITS are compared by length only, not by sequence. The

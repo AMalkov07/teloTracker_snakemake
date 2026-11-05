@@ -17,9 +17,10 @@ Templates. Every contiguous piece R[j..k] of an end's array can donate
              R[j..k] R[j..k] ... starting at any phase; the ITS at the
              wrap-around junction is unconstrained (it is new sequence)
 Two tokens match when the IDs are equal and, for every ITS that is internal to
-the template, |its_read - its_ref| <= ITS_BREAK; the ITS counts as verified when
-it is also within ITS_TOL. ITS are a tie-breaker, so only a clear mismatch
-(> ITS_BREAK) stops a template: a near miss keeps the copies in one piece but
+the template, |its_read - its_ref| <= max(ITS_BREAK, ITS_BREAK_REL * its_ref); the
+ITS counts as verified when it is also within ITS_TOL. ITS are a tie-breaker, so
+only a clear mismatch stops a template (a short ~10-bp ITS read as ~170 bp, not a
+long one read 40 bp off): a near miss keeps the copies in one piece but
 earns no verification. A circle is held to the strict tolerance: its junction
 ITS must agree with each other within ITS_TOL, because a circle is an extra
 event and needs clean evidence.
@@ -37,7 +38,9 @@ explained by the own end is labelled 'self'.
 import re
 
 ITS_TOL = 8          # bp; within this a read ITS verifies the reference ITS (94 % of read ITS)
-ITS_BREAK = 20       # bp; beyond this the ITS rules the template out (97 % of read ITS are within)
+ITS_BREAK = 20       # bp; a read ITS rules the template out only beyond max(ITS_BREAK,
+ITS_BREAK_REL = 0.35 # ITS_BREAK_REL x the reference ITS): 20 bp for the short ~10-bp ITS, ~60 bp for
+                     # the long ~170-bp ones (99.4 % of long read ITS on unchanged reads are within)
 MAX_TOKENS = 40
 
 
@@ -110,7 +113,7 @@ def _its_ok(read_its, ref_its):
     if read_its is None or ref_its is None:
         return True, 0
     d = abs(read_its - ref_its)
-    return d <= ITS_BREAK, int(d <= ITS_TOL)
+    return d <= max(ITS_BREAK, ITS_BREAK_REL * ref_its), int(d <= ITS_TOL)
 
 
 def match_template(tokens, i, ref, j, k, circular, phase=0):
@@ -267,6 +270,8 @@ def parse_path(tokens, ref_tokens, self_end):
             #   strong   : more copies than the donor array holds (no single copy can do that)
             #   moderate : otherwise; a two-piece linear reading, when one exists, is
             #              reported as 'alt' (two events, or a whole-array circle)
+            # An ambiguous circle (several ends explain it equally) gets only 'strong', when it
+            # holds more copies than any of their arrays (see below).
             arr_len = len(ref_tokens[donor])
             lin = parse_path_linear_only(tokens[i:i + L], {donor: ref_tokens[donor]}, donor)
             alt = ' + '.join(f"{donor}[{a}-{b}]" if a != b else f"{donor}[{a}]" for a, b in lin['pieces'])
@@ -279,6 +284,11 @@ def parse_path(tokens, ref_tokens, self_end):
                 seg['circle_support'] = 'moderate'
                 if lin['n_segments'] == 2 and lin['unexplained'] == 0:
                     seg['alt'] = alt
+        elif mode == 'circ' and tag == 'ambiguous':
+            # several ends explain the circle equally; it is still a repeat when it holds more
+            # copies than any of their arrays (no single straight copy of any of them can do that)
+            if L > max(len(ref_tokens[d]) for d in donors if d in ref_tokens):
+                seg['circle_support'] = 'strong'
         segments.append(seg)
         i += L
     circles = [s for s in segments if s['mode'] == 'circ']
@@ -289,6 +299,18 @@ def parse_path(tokens, ref_tokens, self_end):
     return {'segments': segments, 'n_segments': len(segments), 'primary_donor': primary_donor,
             'primary_len': primary['len'], 'circles': circles,
             'its_verified': sum(s['its_verified'] for s in segments), 'its_checked': checked}
+
+
+def parse_path_strict(tokens, ref_tokens, self_end):
+    """parse_path with a flat ITS_BREAK (no length-relative allowance). A 20-60 bp deviation of a
+    long ITS is noise on one read, but real when several reads carry it; onion_skin_summary.py
+    re-parses events carried by two or more reads with this."""
+    global ITS_BREAK_REL
+    saved, ITS_BREAK_REL = ITS_BREAK_REL, 0.0
+    try:
+        return parse_path(tokens, ref_tokens, self_end)
+    finally:
+        ITS_BREAK_REL = saved
 
 
 def parse_path_linear_only(tokens, ref_tokens, self_end):
