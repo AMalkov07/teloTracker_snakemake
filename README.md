@@ -13,7 +13,7 @@ The pipeline has four steps, the `--steps` choices of `run_pipeline.py`:
 | Step | What it does | Script(s) involved |
 |---|---|---|
 | `profile` | Read profiling only: anchors reads to the 32 chromosome ends and measures telomere length and Y′ copy number per read, with plots and a per-end read summary. Needs no strain and no day-0 reference, so it runs on any sample: time points, other strains, public reads (`adapter_check: false`) or assembled genomes (`input_type: contigs`). | `Snakefile` (target `profile`, rules in `rules/profile.smk`) |
-| `create_ref` | Runs the profiling rules on the day-0 sample, then assembles and polishes a strain-specific telomeric reference using Flye and Dorado. | `create_ref.sh` (which internally runs `snakemake`) |
+| `create_ref` | Runs the profiling rules on the day-0 sample, then assembles and polishes a strain-specific telomeric reference using Flye and Dorado. Polishes the whole genome by default, or only the chromosome ends (`polish_scope: ends`, recommended for adaptive-sampling / end-enriched libraries). | `create_ref.sh` (which internally runs `snakemake`) |
 | `label_regions` | Labels pre-telomeric features (Y′ elements, X elements, spacers) on the new reference and performs automatic Y′ clustering. | `label_regions.sh` |
 | `recombination` | For later time points, runs `snakemake all` against the day-0 reference: the profiling rules (reused when already done) and then recombination calling (`rules/recombination.smk`). Checks first that the day-0 reference, labels and libraries exist. | `Snakefile` (direct Snakemake invocation, one call per time point) |
 
@@ -47,7 +47,7 @@ Point at it with `dorado_image` in the config. In docker mode `create_ref` stops
 - Place your BAM (or FASTQ / FASTQ.GZ) in `samples_dorado_basecalled/` — the filename's stem must match `base_name` in the config.
 - Basecall with adapters kept (`dorado basecaller --trim none`, or MinKNOW's own output): telomere reads count as qualifying only with the adapter after the telomere. For adapter-trimmed or public reads set `adapter_check: false`; `read_summary.tsv` and the report warn when reads look trimmed.
 - For assembled genomes (`input_type: contigs`, `profile` only) put the assembly in the same folder as `<base_name>.fasta` (`.fa` / `.fna`, optionally `.gz`).
-- The `references/` directory is pre-populated with anchor FASTAs, the Y′ probe, adapter file, and strain-specific pairing libraries.
+- The `_pipeline/references/` directory is pre-populated with anchor FASTAs, the Y′ probe, adapter file, strain-specific pairing libraries, and the curated 6991 / 7172 / 7302 day-0 genomes with their labels (`_pipeline/references/day0/`).
 
 ### 4. (Cluster) SGE job headers
 
@@ -129,9 +129,21 @@ dorado_model: "dna_r10.4.1_e8.2_400bps_sup@v5.2.0"
 
 # Optional — shown with their defaults
 threads: 56
-anchor_set: "telomerase_shutoff_anchors"
+anchor_set: "telomerase_shutoff_anchors"   # 6991-derived; another background needs its own set
+# base_reference: "_pipeline/references/6991_only_to_anchors.fasta"   # create_ref's starting reference
 min_raw_gapped_score: 5000
+make_report: true                    # per-sample HTML report (profile and recombination)
+onion_skin_timecourse: true          # compare onion-skin layers across timepoint_samples (2 or more)
+
+# create_ref polishing
+polish_scope: "genome"               # or "ends": polish each arm with only its anchored reads
+polish_end_flank: 5000               # bp of base reference polished with each end (polish_scope: ends)
+
+# Y′ grouping (label_regions)
 yprime_grouping: "silhouette"        # or a fixed percent cutoff, e.g. 99.5 (the published cut99.5 analyses)
+yprime_linkage: "average"            # hierarchical linkage: complete, average or single
+yprime_dedup_threshold: 99.9         # variants at least this identical are merged before clustering
+yprime_boundary_trim: true           # trim Y′ ends that overhang near-identical partners
 
 # Profiling — shown with their defaults
 input_type: "reads"                  # or "contigs": assembly FASTA, profile only
@@ -158,6 +170,12 @@ timepoint_samples:
   - "dorado_7302_day3_PromethION_no_tag_yes_rejection"
   - "dorado_7302_day6_PromethION_no_tag_yes_rejection"
 ```
+
+`python run_pipeline.py --init-config` writes this file with a comment on every setting.
+
+### Polishing scope (`polish_scope`)
+
+`genome` (the default) polishes the whole reference with every read. On adaptive-sampling or other end-enriched libraries the chromosome interiors have only a few reads, and genome-wide polishing at that depth corrupts them (deleted 1–15 kb stretches, shrunken chromosomes). Use `ends` for such libraries: each arm (its extension plus `polish_end_flank` bp of the base reference) is polished with only the reads anchored to it, and the interiors stay as the base reference. Either way, `create_ref` writes `polish_length_check.tsv` next to the reference and warns about any contig that polishing changed by more than 1 % or 10 kb.
 
 ### Expected Y′ copies (`yprime_reference`)
 
@@ -191,8 +209,20 @@ results/<base_name>/
 ├── labels.gff3                      → _pipeline/pretelomeric_labels/pretelomeric_regions_<strain>.gff3
 ├── quality_report.txt               → _pipeline/pretelomeric_labels/pretelomeric_regions_<strain>_quality_report.txt
 ├── recombination_summary.tsv        → _pipeline/recombination/<base_name>_recombination_summary.tsv
+├── recombination_events/            → _pipeline/recombination_events/ (per-read events, onion-skin tables)
 └── MANIFEST.md                      (short note about what's where)
 ```
+
+Other outputs worth knowing, all inside `_pipeline/`:
+
+| File | Written by | What it is |
+|---|---|---|
+| `<sample>_report.html` | `profile` and `recombination` (`make_report: true`) | Self-contained summary of one sample: settings, read counts, plots and (after `recombination`) per-end calls. Also written when a run fails part-way, and lists what is missing. |
+| `<sample>_read_summary.tsv` | `profile`, `create_ref`, `recombination` | Anchored and qualifying reads per chromosome end; warns when reads look adapter-trimmed. |
+| `recombination_events/<sample>_onion_skin_events.tsv`, `_onion_skin_summary.tsv` | `recombination` | Gained Y′ arrays per end and how each was assembled from donor pieces ("onion skin" layers, circles). |
+| `graphs/onion_skin/*.png` | `recombination` | Schematic of each end's onion-skin reads, with the end's day-0 structure on top and a red bar where each read departs from it. |
+| `onion_skin_timecourse/` (in the day-0 sample's folder) | `recombination` with two or more `timepoint_samples` | Onion-skin layers followed across the time points. |
+| `assembly_<strain>/polish_length_check.tsv` | `create_ref` | Per-contig length before and after polishing (see [Polishing scope](#polishing-scope-polish_scope)). |
 
 Important:
 
@@ -212,7 +242,7 @@ Important:
 
 ## Running on the cluster
 
-The user's workflow is to run `run_pipeline.py` **on the cluster** (not over SSH from a laptop). Two options:
+Run `run_pipeline.py` **on the cluster** itself, not over SSH from a laptop. The examples use the University of Iowa Argon SGE queues; adjust the queue names for your cluster. Two options:
 
 ### Option 1: Interactive node
 
@@ -246,6 +276,8 @@ python run_pipeline.py --config pipeline_config.yaml
 ```
 
 Then `qsub run_wrapper.sh`. The wrapper's `subprocess.run("bash create_ref.sh")` calls inherit the SGE allocation.
+
+`create_ref` needs a GPU queue (for Dorado polishing); `profile`, `label_regions` and `recombination` need none and can go to a CPU queue (drop `-l gpu=true`). On Argon, run `export LANG=C LC_ALL=C` before `qsub`: the job submission check rejects the `C.UTF-8` locale.
 
 Note: `run_pipeline.py` itself does **not** call `qsub` — it runs the shell scripts with `bash` directly via `subprocess`. The SGE headers on `create_ref.sh` / `label_regions.sh` only matter if you submit **those files** (not the wrapper) as jobs.
 
@@ -363,8 +395,12 @@ Possible `<status>` values, produced by [`analyze_features.py`](_pipeline/script
 | `No Change` | The Y′ array on the read matches the day-0 reference 1:1, position by position. | No ★ marker; Y′ colors should be the same as the reference for this chromosome end. |
 | `1st Y' Change` | The **innermost** Y′ (`Y-1`, adjacent to the X element) differs from the reference. This is the most common ALT-recombination signal — the read still has the right chromosome end, but its first Y′ is new. | ★ on `Y-1` (and a red outline). `expected_at_divergence` = reference's `Y-1` ID; `found_at_divergence` = the new ID actually on the read. |
 | `Y' Recombination` | Same as above but the divergence is at `Y-2` or further out — the innermost Y′ still matches reference but a downstream one differs. Rarer. | ★ on whichever `Y-k` is the divergent one. |
-| `Y' Gain` | The read has **more Y′ elements** than the reference for this chromosome end (extension events). | ★ on the first "extra" Y′ beyond the reference's count. `expected_at_divergence` = `None`. |
-| `Y' Loss` | The read has **fewer Y′ elements** than the reference (contraction events, or reference has Y′ but read has none). | If any Y′ are present, ★ is on the position where the array runs out. `found_at_divergence` = `None`. |
+| `Y' Gain` | Every reference Y′ is present, in order, and the read carries **extra Y′ beyond them** (extension events). | ★ on the first "extra" Y′ beyond the reference's count. `expected_at_divergence` = `None`. |
+| `Y' Loss` | The read has **fewer Y′ elements** than the reference, and the ones it has match the reference's first copies (the outer copies are gone), or the reference has Y′ but the read has none. | If any Y′ are present, ★ is on the position where the array runs out. `found_at_divergence` = `None`. |
+
+The comparison runs copy by copy from the anchor side, and the first mismatch decides the call. A read that is longer or shorter than the reference **and** has a differing copy is therefore a `1st Y' Change` / `Y' Recombination` at that copy, not a Gain or Loss. RepeatMasker pieces of one Y′ copy are merged, and anything under 500 bp after merging is treated as a fragment, not a copy.
+
+The spacer and X-element calls (`spacer_recombination`, `x_element_recombination`) read `not_in_library` when the day-0 spacer / X library has no entry for that chromosome end: there is nothing to compare against, so no call is made on that axis, and a 0 in that end's switch count means "not analysable", not "no switch" (the summary column `axes_not_in_day0_library` names the axes affected at each end).
 
 Two additional `*_features.tsv` columns help interpret the status — they're not directly drawn but are visible in `--list-reads` output:
 
@@ -415,5 +451,6 @@ source: chr4
         ├── labels.gff3
         ├── quality_report.txt
         ├── recombination_summary.tsv
+        ├── recombination_events/
         └── MANIFEST.md
 ```
