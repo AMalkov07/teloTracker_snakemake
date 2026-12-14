@@ -223,8 +223,10 @@ rule blast_y_primes:
         # An end with no anchored reads has an empty FASTA: keep the header-only table. Any
         # other blastn failure fails the rule rather than reading as zero Y' copies.
         if [ -s {input} ]; then
-            blastn -query {input} -db {PROBE_DB} \
-                -perc_identity 90 -num_threads {threads} \
+            # task blastn + 80 % identity: on R9-accuracy reads the probe sits at ~85-95 % identity
+            # (megablast at 90 % missed about half the Y'); y_prime_analysis.py needs >= 80 % cover.
+            blastn -task blastn -query {input} -db {PROBE_DB} \
+                -perc_identity 80 -num_threads {threads} \
                 -outfmt "6 qseqid qlen length qstart qend sseqid slen sstart send pident bitscore evalue" \
                 >> {output}
         fi

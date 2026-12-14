@@ -21,6 +21,31 @@ from telomere_filters import qualifying_mask
 from yprime_reference import load_expected_counts
 
 
+# A probe hit counts when it covers >= 80 % of the probe. The search itself (blast_y_primes in
+# rules/profile.smk) keeps hits >= 80 % identity with task blastn, so error-prone reads (R9, ~90 %
+# accuracy) still find a probe that sits at ~88 % identity on the read; the old > 50 % cover was
+# paired with a 90 % megablast search that missed about half the Y' on such reads.
+MIN_PROBE_COVER = 0.8
+# Hits closer than this on one read are one Y' copy (a Y' is ~5-7 kb): overlapping or split HSPs,
+# or one read listed under two ends, must not count twice.
+SAME_COPY_BP = 1000
+
+
+def count_probe_copies(hits):
+    """Y' copies per read: probe hits merged when they lie within SAME_COPY_BP of each other."""
+    counts = {}
+    for rid, g in hits.groupby('read_id'):
+        n, last_end = 0, None
+        for a, b in sorted(zip(g['match_start_on_read'], g['match_end_on_read'])):
+            if last_end is None or a > last_end + SAME_COPY_BP:
+                n += 1
+                last_end = b
+            else:
+                last_end = max(last_end, b)
+        counts[rid] = n
+    return pd.DataFrame({'read_id': list(counts), 'y_prime_probe_count': list(counts.values())})
+
+
 def read_direction(match_start_on_anchor, match_end_on_anchor):
     return 'forward' if match_start_on_anchor < match_end_on_anchor else 'reverse'
 
@@ -199,7 +224,7 @@ def main():
     }
     df = df.astype(column_type_dict)
 
-    df_filtered = df[df['read_bp_used_for_match'] > df['total_anchor_length'] / 2]
+    df_filtered = df[df['read_bp_used_for_match'] >= MIN_PROBE_COVER * df['total_anchor_length']]
     df_filtered = df_filtered.sort_values(['read_id', 'match_start_on_read', 'bitscore'], ascending=False)
     df_filtered['match_length'] = df_filtered.apply(
         lambda r: match_length_calc(r['match_start_on_anchor'], r['match_end_on_anchor']), axis=1)
@@ -211,8 +236,7 @@ def main():
     df_filtered['repeat_type']        = df_filtered.apply(
         lambda r: repeat_type_of_read(r['l_end_chr'], r['alignment_direction']), axis=1)
 
-    read_y_prime_counts      = df_filtered['read_id'].value_counts().reset_index()
-    read_y_prime_counts.columns = ['read_id', 'y_prime_probe_count']
+    read_y_prime_counts = count_probe_copies(df_filtered)
 
     df_repeat_results = pd.read_csv(telomere_repeat_results_input, sep='\t', index_col=0)
     df_repeat_results['read_id'] = df_repeat_results['read_id'].astype(str)
