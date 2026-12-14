@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Per-read Y'-COPY plot. Anchor ALWAYS on the left, telomere on the right (reads
 flipped for consistency). Each Y' copy = one box colored by identity; the gaps
-BETWEEN copies (ITS = inter-Y' telomere spacer) are shaded yellow; anchor = dark
+BETWEEN copies (ITS = inter-Y' telomere spacer) are shaded grey; anchor = dark
 gray, telomere side = black. Right label = copy count + composition and, when the
 features TSV carries v2 path columns, the inferred origin path
 ("gained from: chr13L[1-2]:ID2,ID1,ID2,ID1(circ x2.0 strong) > chr4R[1-2]:ID1,ID1").
@@ -99,12 +99,17 @@ if "--day0-bed" in sys.argv[4:]:
     level = sys.argv[sys.argv.index("--y-prime-id-level") + 1] if "--y-prime-id-level" in sys.argv[4:] else "family"
     day0 = load_day0(sys.argv[sys.argv.index("--day0-bed") + 1], sys.argv[sys.argv.index("--y-prime-lib") + 1], level)
 os.makedirs(out_dir, exist_ok=True)
-ITS_COLOR="#F2C744"; ANCHOR_COLOR="#555555"; TELO_COLOR="#111111"; BG="#ECECEC"
+ITS_COLOR="#BDBDBD"; ANCHOR_COLOR="#555555"; TELO_COLOR="#111111"; BG="#F4F4F4"
 DAY0_COLOR="#1B5E20"; DIV_COLOR="#D32F2F"
-_cmap=plt.get_cmap("tab20"); _idc={}
+# Y' ID colours: the same scheme as the day-0 Y' map (draw_yprime_map.py) and every other Y'
+# figure -- ID1 grey, ID2 red, ... -- taken from the day-0 Y' library's headers when given.
+from yprime_colors import YPrimeColors, label_ink, id_sort_key
+_lib = sys.argv[sys.argv.index("--y-prime-lib") + 1] if "--y-prime-lib" in sys.argv[4:] else None
+_level = sys.argv[sys.argv.index("--y-prime-id-level") + 1] if "--y-prime-id-level" in sys.argv[4:] else "family"
+_palette = YPrimeColors(_lib, variant=(_level == "variant")); _idc = set()   # IDs drawn in the current figure
 def id_color(i):
-    if i not in _idc: _idc[i]=_cmap(len(_idc)%20)
-    return _idc[i]
+    _idc.add(i)
+    return _palette(i)
 def parse_positions(s):
     out=[]
     for part in s.split(";"):
@@ -121,7 +126,7 @@ for f in sorted(glob.glob(f"{feat_dir}/{base}_chr*_features.tsv")):
     lines=open(f).read().splitlines()
     if len(lines)<2: continue
     h=lines[0].split("\t"); idx={c:i for i,c in enumerate(h)}
-    reads=[]
+    reads=[]; _idc.clear()      # legend: only the IDs in this figure
     for line in lines[1:]:
         p=line.split("\t")
         if len(p)<len(h): continue
@@ -198,7 +203,7 @@ for f in sorted(glob.glob(f"{feat_dir}/{base}_chr*_features.tsv")):
             x+=PRE
             for j,idn in enumerate(ref["ids"]):
                 ax.barh(y, BW, left=x, height=0.62, color=id_color(idn), edgecolor=DAY0_COLOR, linewidth=1.2)
-                ax.text(x+BW/2, y, idn, ha="center", va="center", fontsize=6, color="white", fontweight="bold"); x+=BW
+                ax.text(x+BW/2, y, idn, ha="center", va="center", fontsize=6, color=label_ink(id_color(idn)), fontweight="bold"); x+=BW
                 if j < n0-1:
                     ax.barh(y, GAP, left=x, height=0.62, color=ITS_COLOR, edgecolor="none")
                     if ref["its"][j] is not None:
@@ -224,7 +229,7 @@ for f in sorted(glob.glob(f"{feat_dir}/{base}_chr*_features.tsv")):
             ax.text(x+PRE/2, y+0.36, f"{pre_bp:,}", ha="center", va="bottom", fontsize=5.5, color="#555555"); x+=PRE
             for j,(idn,a,b) in enumerate(r["copies"]):
                 ax.barh(y, BW, left=x, height=0.62, color=id_color(idn), edgecolor="black", linewidth=0.5)
-                ax.text(x+BW/2, y, idn, ha="center", va="center", fontsize=6, color="white", fontweight="bold"); x+=BW
+                ax.text(x+BW/2, y, idn, ha="center", va="center", fontsize=6, color=label_ink(id_color(idn)), fontweight="bold"); x+=BW
                 if j < len(r["copies"])-1:
                     its=r["copies"][j+1][1]-b-1   # 1-based inclusive hit coordinates
                     ax.barh(y, GAP, left=x, height=0.62, color=ITS_COLOR, edgecolor="none")
@@ -258,7 +263,7 @@ for f in sorted(glob.glob(f"{feat_dir}/{base}_chr*_features.tsv")):
             split = (f"{tier_n['named_repeat']} onion skin (named repeat), {tier_n['unconfirmed_repeat']} unconfirmed, "
                      f"{tier_n['none']} other\n") if read_tier is not None else ""
         ax.set_title(f"{base}: {end} — {n} {'onion-skin' if onion_only else 'gain-like'} read(s)" + (": " + split if split else "\n") +
-                     f"each Y' copy = one box (by identity); yellow gap = ITS with its measured length; "
+                     f"each Y' copy = one box (by identity); grey gap = ITS with its measured length; "
                      f"red bar = where the read first differs from day 0; "
                      f"right label: copy count (composition) and the inferred origin path")
         handles=[mpatches.Patch(color=ANCHOR_COLOR,label="anchor"), mpatches.Patch(color=ITS_COLOR,label="ITS (inter-Y' spacer)"),
@@ -266,7 +271,7 @@ for f in sorted(glob.glob(f"{feat_dir}/{base}_chr*_features.tsv")):
                  Line2D([], [], color=DIV_COLOR, lw=2.4, label="first copy that differs from day 0")]
         if ref is not None:
             handles.append(Line2D([], [], color=DAY0_COLOR, lw=0.9, ls=(0,(1,2)), label="end of the day-0 Y' array"))
-        handles+=[mpatches.Patch(color=id_color(i),label=i) for i in sorted(_idc)]
+        handles+=[mpatches.Patch(color=id_color(i),label=i) for i in sorted(_idc, key=id_sort_key)]
         ax.legend(handles=handles, fontsize=7, loc="lower right", frameon=False)
         fig.tight_layout()
         op=f"{out_dir}/{base}_{end}_ycopies_schematic.png"
@@ -296,13 +301,13 @@ for f in sorted(glob.glob(f"{feat_dir}/{base}_chr*_features.tsv")):
     ax.set_yticks(yt); ax.set_yticklabels(ytl, fontsize=6)
     ax.set_ylim(-0.5, n-0.5); ax.set_xlim(0, maxlen*(1.85 if any(r["path"] for r in reads) else 1.30))
     ax.set_xlabel("Position on read (bp)     ← anchor (centromere-proximal)          (telomere-distal) →")
-    ax.set_title(f"{base}: {end} — {n} read(s); each Y' copy = one box (by identity); yellow = ITS spacer\n"
+    ax.set_title(f"{base}: {end} — {n} read(s); each Y' copy = one box (by identity); grey = ITS spacer\n"
                  f"right label: copy count (composition) and the inferred origin path: donor[copies]:ids(circ x repeats support) > next donor")
     ax.grid(axis="x", linestyle=":", alpha=0.3)
     handles=[mpatches.Patch(color=ANCHOR_COLOR,label="anchor"),
              mpatches.Patch(color=ITS_COLOR,label="ITS (inter-Y' spacer)"),
              mpatches.Patch(color=TELO_COLOR,label="telomere side")]
-    handles+=[mpatches.Patch(color=id_color(i),label=i) for i in sorted(_idc)]
+    handles+=[mpatches.Patch(color=id_color(i),label=i) for i in sorted(_idc, key=id_sort_key)]
     ax.legend(handles=handles, fontsize=7, loc="center left", bbox_to_anchor=(1.0,0.5))
     fig.tight_layout()
     op=f"{out_dir}/{base}_{end}_ycopies.png"

@@ -38,20 +38,11 @@ from matplotlib.patches import FancyBboxPatch, Rectangle
 import matplotlib.lines as mlines
 import matplotlib.patches as mpatches
 
+from yprime_colors import assign_colors, group_key, label_ink
+
 ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII", "XIII",
          "XIV", "XV", "XVI"]
-# Every colour name cluster_yprimes_paper_method.py can write (ID_COLOR_NAMES), so no group
-# falls back to grey and looks like the grey group.
-COLOR_HEX = {
-    "Gray": "#8a8d8f", "Grey": "#8a8d8f", "Red": "#e34948", "Green": "#1a9e4a",
-    "Orange": "#f07f14", "Purple": "#6a4bbf", "Blue": "#2a78d6", "Yellow": "#e0a500",
-    "Cyan": "#00b3c0", "Magenta": "#c13d96", "Brown": "#8a5a44", "Pink": "#f19a9a",
-    "Teal": "#2f8f8a", "Olive": "#8f9a2c", "Navy": "#26407a", "Coral": "#ff7f61",
-    "Lavender": "#b9a2e0", "Maroon": "#8e1f2a", "Gold": "#c9a227", "Lime": "#9ed84a",
-    "Slate": "#5f6f82",
-}
-SPARE = ["#b15928", "#6a3d9a", "#33a02c", "#1f78b4", "#e7298a", "#a6761d", "#1b9e77",
-         "#d95f02", "#7570b3", "#66a61e"]
+# Group colours are shared with the other Y' figures (yprime_colors.py): ID1 grey, ID2 red, ...
 INK, MUTED = "#0b0b0b", "#52514e"
 
 
@@ -73,21 +64,6 @@ def parse_args():
 # ---------------------------------------------------------------------------
 # inputs
 # ---------------------------------------------------------------------------
-
-def label_ink(hex_color):
-    """Black or white text, whichever reads better on this fill."""
-    r, g, b = (int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
-    return INK if 0.299 * r + 0.587 * g + 0.114 * b > 150 else "white"
-
-
-def _shade(hex_color, shade):
-    r, g, b = (int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
-    if shade == "Light":
-        r, g, b = (int(c + (255 - c) * 0.40) for c in (r, g, b))
-    elif shade == "Dark":
-        r, g, b = (int(c * 0.65) for c in (r, g, b))
-    return f"#{r:02x}{g:02x}{b:02x}"
-
 
 def load_groups(extracted_fa, variant):
     """{element name: group id}, {group id: colour hex}, {group id: size class}."""
@@ -113,16 +89,7 @@ def load_groups(extracted_fa, variant):
             for k in gm.group(2).split(","):
                 if k.strip():
                     elem[f"{gm.group(1)}_Y_Prime_{k.strip()}"] = gid
-    colors, taken = {}, set()
-    spare = iter(SPARE)
-    for gid in sorted(color_name, key=group_key):
-        base, _, shade = color_name[gid].partition("-")
-        hexc = COLOR_HEX.get(base)
-        hexc = _shade(hexc, shade) if (hexc and shade) else hexc
-        if hexc is None or hexc in taken:             # unknown name, or already used
-            hexc = next(spare, "#999999")
-        colors[gid] = hexc
-        taken.add(hexc)
+    colors = assign_colors(color_name)
     sizes = {g: "/".join(sorted(s for s in v if s)).lower() for g, v in size.items()}
     return elem, colors, sizes
 
@@ -148,11 +115,6 @@ def load_arms(simp_bed):
         ordered = [(kd, nm, ln) for _, kd, nm, ln in sorted(v)]
         out[key] = ordered[::-1] if key[1] == "L" else ordered
     return out
-
-
-def group_key(z):
-    m = re.match(r"(\d+)([A-Z]?)", z)
-    return (z == "?", int(m.group(1)) if m else 0, m.group(2) if m else "")
 
 
 # ---------------------------------------------------------------------------

@@ -58,67 +58,9 @@ from matplotlib.patches import Polygon, Rectangle
 import pandas as pd
 
 
-# ─────────────────────────── Color name → hex mapping ─────────────────────────
-# Maps the color names embedded in Y' FASTA headers (IDn_ColorName) to hex.
-# Covers all names produced by cluster_yprimes_paper_method.py, including
-# -Light / -Dark / -Neutral shade variants.
-
-COLOR_NAME_TO_HEX: dict[str, str] = {
-    'Gray':            '#909090',
-    'Red':             '#E05555',
-    'Red-Light':       '#F1948A',
-    'Red-Dark':        '#C0392B',
-    'Green':           '#5CBF7A',
-    'Green-Light':     '#82E0AA',
-    'Green-Dark':      '#1E8449',
-    'Orange':          '#E8943A',
-    'Orange-Light':    '#F0B27A',
-    'Orange-Dark':     '#CA6F1E',
-    'Purple':          '#A569BD',
-    'Purple-Light':    '#C39BD3',
-    'Purple-Dark':     '#7D3C98',
-    'Purple-Neutral':  '#9B59B6',
-    'Blue':            '#5DADE2',
-    'Blue-Light':      '#85C1E9',
-    'Blue-Dark':       '#1F618D',
-    'Yellow':          '#F4D03F',
-    'Yellow-Light':    '#F9E79F',
-    'Yellow-Dark':     '#D4AC0D',
-    'Cyan':            '#48C9B0',
-    'Cyan-Light':      '#76D7C4',
-    'Cyan-Dark':       '#117A65',
-    'Magenta':         '#E874A8',
-    'Magenta-Light':   '#F1A9C7',
-    'Magenta-Dark':    '#C0396B',
-    'Brown':           '#A0522D',
-    'Brown-Light':     '#C49A6C',
-    'Brown-Dark':      '#6B3619',
-    'Pink':            '#F48FB1',
-    'Pink-Light':      '#F8BBD0',
-    'Pink-Dark':       '#E06080',
-    'Teal':            '#26A69A',
-    'Teal-Light':      '#80CBC4',
-    'Teal-Dark':       '#00695C',
-    'Olive':           '#8D9440',
-    'Navy':            '#1A5276',
-    'Coral':           '#F1755A',
-    'Lavender':        '#CE93D8',
-    'Maroon':          '#880E4F',
-    'Gold':            '#F5C518',
-    'Lime':            '#9CCC65',
-    'Slate':           '#607D8B',
-}
-
-# Fallback hardcoded colors when no Y' FASTA is provided
-_FALLBACK_COLORS: dict[str, str] = {
-    'ID1':     '#F2AACF',
-    'ID2':     '#C9A8E0',
-    'ID3':     '#A8C9E0',
-    'ID4':     '#A8E0C9',
-    'ID5':     '#E0C9A8',
-    'ID6':     '#E0A8A8',
-    'default': '#F2AACF',
-}
+# Y' ID colours come from yprime_colors.py, shared with the day-0 Y' map and the onion-skin
+# plots (ID1 grey, ID2 red, ...).
+from yprime_colors import YPrimeColors
 
 INTER_YP_COLOR  = '#1A1A1A'
 X_ELEMENT_COLOR = '#444444'
@@ -129,45 +71,14 @@ RAIL_COLOR      = '#BBBBBB'
 
 # ──────────────────────── Y' library color loader ─────────────────────────────
 
-def load_yprime_colors(fasta_path: str) -> dict[str, str]:
-    """
-    Parse a Y' FASTA library and return {IDn: hex_color}.
-
-    Headers have format:  >...#Size/Type/IDn_ColorName
-    e.g.  >Y_Prime_chr5R1#Long/Solo/ID1_Gray
-          >Y_Prime_chr4R1#Long/Tandem/ID2_Red-Light
-
-    The first occurrence of each IDn wins (subsequent sequences in the same
-    cluster may have a different shade suffix but share the base color).
-    """
-    id_to_hex: dict[str, str] = {}
+def load_yprime_colors(fasta_path: str) -> YPrimeColors | None:
+    """Y' ID -> colour from a Y' FASTA library's headers (>...#Size/Type/IDn_ColorName);
+    None if the file cannot be read (the default scheme is used then)."""
     try:
-        with open(fasta_path) as fh:
-            for line in fh:
-                if not line.startswith('>'):
-                    continue
-                header = line[1:].strip()
-                if '#' not in header:
-                    continue
-                metadata = header.split('#', 1)[1]   # "Size/Type/IDn_ColorName"
-                parts = metadata.split('/')
-                if len(parts) < 3:
-                    continue
-                id_color = parts[2].strip()           # e.g. "ID2_Red-Light"
-                if '_' not in id_color:
-                    continue
-                id_str, color_name = id_color.split('_', 1)   # "ID2", "Red-Light"
-                if id_str in id_to_hex:
-                    continue  # first occurrence wins
-                hex_color = COLOR_NAME_TO_HEX.get(color_name)
-                if hex_color is None:
-                    # Try base color (strip -Light/-Dark/-Neutral suffix)
-                    base = color_name.split('-')[0]
-                    hex_color = COLOR_NAME_TO_HEX.get(base, '#F2AACF')
-                id_to_hex[id_str] = hex_color
+        return YPrimeColors(fasta_path)
     except OSError as exc:
         print(f'  Warning: could not read Y\' library {fasta_path}: {exc}')
-    return id_to_hex
+        return None
 
 
 def auto_detect_yprime_lib(reference_path: str) -> str | None:
@@ -466,19 +377,16 @@ def draw_box(ax, x_left: float, x_right: float, y: float,
 # ─────────────────────────────── Main plot ────────────────────────────────────
 
 def plot_read_structure(row: dict, read_id: str, output_path: str,
-                        yprime_colors: dict[str, str] | None = None,
+                        yprime_colors: YPrimeColors | None = None,
                         telo_length: int | None = None) -> None:
     """Render the schematic structure diagram for one read and save to output_path.
 
-    yprime_colors: {IDn: hex_color} from load_yprime_colors(). Falls back to
-    hardcoded _FALLBACK_COLORS when None.
+    yprime_colors: Y' ID -> colour from load_yprime_colors(); None = the default scheme
+    (same colours a pipeline-made library gives).
     telo_length: telomere TG/AC repeat tract length in bp, drawn as a labeled
     feature at the telomeric end. None → drawn as an unlabeled box.
     """
-    colors = yprime_colors if yprime_colors else _FALLBACK_COLORS
-
-    def yp_color(id_str: str) -> str:
-        return colors.get(id_str, colors.get('default', '#F2AACF'))
+    yp_color = yprime_colors or YPrimeColors()
 
     elems = get_display_elements(row)
     yps   = elems['y_primes']
@@ -897,18 +805,16 @@ def main() -> None:
           f'status={row.get("y_prime_recombination_status")}')
 
     # Resolve Y' colors
-    yprime_colors: dict[str, str] | None = None
+    yprime_colors: YPrimeColors | None = None
     if args.yprime_lib:
         yprime_colors = load_yprime_colors(args.yprime_lib)
-        print(f'  Y\' colors from: {args.yprime_lib}  '
-              f'({len(yprime_colors)} IDs: {", ".join(sorted(yprime_colors))})')
+        print(f'  Y\' colors from: {args.yprime_lib}')
     elif args.config:
         lib_path = resolve_yprime_lib(args.config)
         if lib_path:
             print(f'  Y\' lib resolved from config: {lib_path}')
             yprime_colors = load_yprime_colors(lib_path)
-            print(f'  Y\' colors loaded: {len(yprime_colors)} IDs: '
-                  f'{", ".join(sorted(yprime_colors))}')
+            print('  Y\' colors loaded')
     else:
         # Auto-detect: look in the standard per-run pretelomeric_labels/ dir.
         # Anchor the search off whatever path we have (features.tsv or recomb dir).
@@ -917,8 +823,7 @@ def main() -> None:
         if lib_path:
             print(f'  Y\' lib auto-detected: {lib_path}')
             yprime_colors = load_yprime_colors(lib_path)
-            print(f'  Y\' colors loaded: {len(yprime_colors)} IDs: '
-                  f'{", ".join(sorted(yprime_colors))}')
+            print('  Y\' colors loaded')
     if yprime_colors is None:
         print('  Y\' colors: using fallback defaults '
               '(no --yprime-lib / --config and auto-detect found nothing)')
