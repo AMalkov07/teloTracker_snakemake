@@ -303,8 +303,13 @@ def collect(pipeline_dir, base_name):
     data['yp_delta'] = []            # qualifying reads only (matches stats_y_prime.txt)
     data['yp_delta_all'] = []        # every anchored read, for context
     data['probe_by_read'] = {}
+    data['yp_count_agreement'] = None    # library mode: (reads where the probe agrees, reads)
     if probe is not None:
         data['probe_rows'] = len(probe)
+        if 'y_prime_library_count' in probe.columns:
+            lib_n = pd.to_numeric(probe['y_prime_library_count'], errors='coerce')
+            probe_n_all = pd.to_numeric(probe['y_prime_probe_count'], errors='coerce')
+            data['yp_count_agreement'] = (int((lib_n == probe_n_all).sum()), int(lib_n.notna().sum()))
         for _, r in probe.iterrows():
             rid = r.get('read_id', '')
             telo = to_num(r.get('repeat_length'))
@@ -1252,10 +1257,20 @@ def profile_settings_text(settings):
         return ''
     kind = settings.get('input_type', 'reads')
     if kind == 'contigs':
-        return 'input: contigs'
+        return 'input: contigs' + yprime_count_text(settings)
     adapter = 'on' if str(settings.get('adapter_check', 'true')).lower() != 'false' else 'off'
     return (f"input: reads &ge; {html.escape(str(settings.get('min_read_length', '')))} bp, "
-            f"Q &ge; {html.escape(str(settings.get('min_qscore', '')))}, adapter check {adapter}")
+            f"Q &ge; {html.escape(str(settings.get('min_qscore', '')))}, adapter check {adapter}"
+            + yprime_count_text(settings))
+
+
+def yprime_count_text(settings):
+    """', Y' count: ...' when the run recorded a count method other than the probe (older runs and
+    probe runs show nothing, so their header is unchanged)."""
+    method = str((settings or {}).get('yprime_count_method', 'probe'))
+    if method in ('', 'probe', 'nan'):
+        return ''
+    return f", Y&prime; count: {html.escape(method)} copies"
 
 
 def yprime_reference_source(path):
@@ -1299,6 +1314,9 @@ def build_one(pipeline_dir, base_name, output, onion_plots_dir='graphs/onion_ski
         sub += f' &middot; {profile_settings_text(data["profile_settings"])}'
     if data.get('yprime_reference'):
         sub += f' &middot; Y&prime; reference: {html.escape(data["yprime_reference"])}'
+    if data.get('yp_count_agreement') and data['yp_count_agreement'][1]:
+        agree, n = data['yp_count_agreement']
+        sub += f' &middot; probe count agrees with the library count on {agree:,} of {n:,} reads ({pct(agree, n):.1f}%)'
     if yprime_grouping:
         sub += f' &middot; {yprime_grouping_text(yprime_grouping)}'
     os.makedirs(os.path.dirname(os.path.abspath(output)), exist_ok=True)

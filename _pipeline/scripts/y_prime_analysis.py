@@ -1,8 +1,14 @@
-"""Y' probe count per anchored read, compared with the Y' copies expected at the read's chromosome
+"""Y' copies per anchored read, compared with the Y' copies expected at the read's chromosome
 end, plus the Y' plots and statistics.
 
 Usage: y_prime_analysis.py <base_name> <output_dir> [--expected FILE] [--expected-label TEXT]
-                           [--no-adapter-filter]
+                           [--no-adapter-filter] [--count-method probe|library --library FASTA]
+
+The count is the Y' probe (default; y_prime_probe_count) or, with --count-method library, the
+Y' copies found with a Y' library by count_yprime_copies.py (y_prime_library_count; per-end tables
+in blast/y_prime_library/). The probe count is always kept. y_prime_count holds the count the
+delta, statistics and plots use, y_prime_count_method which one it is. An empty library (the
+reference has no Y') falls back to the probe.
 
 --expected is a label BED or a counts table giving the expected Y' copies per end (see
 yprime_reference.py; run_pipeline.py picks it from yprime_reference). With it, each read gets its
@@ -19,7 +25,6 @@ import seaborn as sns
 
 from telomere_filters import qualifying_mask
 from yprime_reference import load_expected_counts
-
 
 # A probe hit counts when it covers >= 80 % of the probe. The search itself (blast_y_primes in
 # rules/profile.smk) keeps hits >= 80 % identity with task blastn, so error-prone reads (R9, ~90 %
@@ -44,6 +49,50 @@ def count_probe_copies(hits):
                 last_end = max(last_end, b)
         counts[rid] = n
     return pd.DataFrame({'read_id': list(counts), 'y_prime_probe_count': list(counts.values())})
+
+
+def library_counts(library_dir):
+    """{read_id: Y' library copies} from count_yprime_copies.py's per-end tables (a read listed
+    under two ends keeps its first count)."""
+    counts = {}
+    for f in sorted(os.listdir(library_dir)):
+        if f.endswith('_yprime_copies.tsv'):
+            t = pd.read_csv(os.path.join(library_dir, f), sep='\t', dtype={'read_id': str})
+            for rid, n in zip(t['read_id'], t['y_prime_library_count']):
+                counts.setdefault(rid, int(n))
+    return counts
+
+
+def library_is_empty(path):
+    """True when the library FASTA has no sequence (a reference without Y')."""
+    if not path or not os.path.isfile(path):
+        return True
+    with open(path) as fh:
+        return not any(line.strip() and not line.startswith('>') for line in fh)
+
+
+def add_count_columns(df, method, library, library_dir):
+    """Add y_prime_library_count (library mode), y_prime_count (the count used downstream) and
+    y_prime_count_method next to y_prime_probe_count. Returns (df, method actually used)."""
+    if method == 'library' and library_is_empty(library):
+        print(f"WARNING: the Y' library {library or '(none)'} is empty; counting with the probe instead")
+        method = 'probe (library empty)'
+    pos = list(df.columns).index('y_prime_probe_count') + 1
+    if method == 'library':
+        counts = library_counts(library_dir)
+        df.insert(pos, 'y_prime_library_count', df['read_id'].map(counts).fillna(0).astype(int))
+        pos += 1
+        df.insert(pos, 'y_prime_count', df['y_prime_library_count'])
+    else:
+        df.insert(pos, 'y_prime_count', df['y_prime_probe_count'])
+    df.insert(pos + 1, 'y_prime_count_method', method)
+    return df, method
+
+
+def method_note(df):
+    """Plot-title suffix naming the count method; empty for the probe (titles unchanged)."""
+    m = df['y_prime_count_method'].iloc[0] if len(df) else 'probe'
+    return " (Y' library copies)" if m == 'library' else ''
 
 
 def read_direction(match_start_on_anchor, match_end_on_anchor):
@@ -128,7 +177,7 @@ def y_prime_count_violin_strip_plot(dataframe, base_name, figures_dir):
     total_reads = len(dataframe)
     chr_end_violin_strip_plot(
         dataframe, 'y_primes_relative_to_ref',
-        f'{base_name} Delta Y Primes (N = {total_reads} Reads, Ave. Y Prime to ref = {dataframe["y_primes_relative_to_ref"].mean():.3f})',
+        f'{base_name} Delta Y Primes{method_note(dataframe)} (N = {total_reads} Reads, Ave. Y Prime to ref = {dataframe["y_primes_relative_to_ref"].mean():.3f})',
         "Delta Y Primes", os.path.join(figures_dir, f'{base_name}_delta_y_primes.png'))
 
 
@@ -148,7 +197,7 @@ def delta_sign_violin_strip_plot(dataframe, base_name, figures_dir, plot_scale=(
     total_positive = len(dataframe[dataframe['delta_y_prime_sign'] == "+"])
     total_negative = len(dataframe[dataframe['delta_y_prime_sign'] == "-"])
 
-    ax.set_title(f'{base_name} Delta Y Primes (N = {total_reads} Reads, -:{total_negative}, =:{total_same}, & +:{total_positive})',
+    ax.set_title(f'{base_name} Delta Y Primes{method_note(dataframe)} (N = {total_reads} Reads, -:{total_negative}, =:{total_same}, & +:{total_positive})',
                  fontweight="bold", fontsize=20, color='k', pad=15)
     plt.xlabel("Sign of Delta Y Primes", fontweight="bold", fontsize=20)
     plt.ylabel("Number of Delta Y Primes", fontweight="bold", fontsize=30)
@@ -164,18 +213,18 @@ def delta_sign_violin_strip_plot(dataframe, base_name, figures_dir, plot_scale=(
 def absolute_count_plots(dataframe, base_name, figures_dir, with_median_view):
     """Y' copies per read for each end and, without a reference, the same relative to the sample's
     own per-end median, which shows spread and outliers the way the delta plot does."""
-    df = dataframe.dropna(subset=['y_prime_probe_count', 'chr_end'])
+    df = dataframe.dropna(subset=['y_prime_count', 'chr_end'])
     n = len(df)
     chr_end_violin_strip_plot(
-        df, 'y_prime_probe_count',
-        f'{base_name} Y Primes per Read (N = {n} Reads, Ave. = {df["y_prime_probe_count"].mean():.3f})',
+        df, 'y_prime_count',
+        f'{base_name} Y Primes per Read{method_note(df)} (N = {n} Reads, Ave. = {df["y_prime_count"].mean():.3f})',
         "Y Primes per Read", os.path.join(figures_dir, f'{base_name}_y_prime_counts.png'))
     if with_median_view:
-        df = df.assign(y_primes_vs_median=df['y_prime_probe_count']
-                       - df.groupby('chr_end')['y_prime_probe_count'].transform('median'))
+        df = df.assign(y_primes_vs_median=df['y_prime_count']
+                       - df.groupby('chr_end')['y_prime_count'].transform('median'))
         chr_end_violin_strip_plot(
             df, 'y_primes_vs_median',
-            f'{base_name} Y Primes vs the Sample Median of Each End (N = {n} Reads)',
+            f'{base_name} Y Primes vs the Sample Median of Each End{method_note(df)} (N = {n} Reads)',
             "Y Primes vs Median", os.path.join(figures_dir, f'{base_name}_y_primes_vs_sample_median.png'))
 
 
@@ -188,6 +237,9 @@ def main():
     ap.add_argument('--expected-label', default='', help='where the expected counts came from (recorded)')
     ap.add_argument('--no-adapter-filter', action='store_true',
                     help='qualifying reads need no adapter after the telomere (the adapter check was off)')
+    ap.add_argument('--count-method', choices=['probe', 'library'], default='probe',
+                    help="Y' count used for the delta and plots: the probe, or the Y' library copies")
+    ap.add_argument('--library', default='', help="the Y' library FASTA (--count-method library)")
     args = ap.parse_args()
     base_name, output_dir = args.base_name, args.output_dir
 
@@ -245,10 +297,12 @@ def main():
 
     df_combined['y_prime_probe_count'] = df_combined['y_prime_probe_count'].fillna(0)
     df_combined = df_combined.dropna(subset=['anchor_name'])
+    df_combined, method = add_count_columns(df_combined, args.count_method, args.library,
+                                            os.path.join(output_dir, 'blast', 'y_prime_library'))
 
     if expected is not None:
         df_combined['reference_y_primes']       = expected_y_prime_column(df_combined['anchor_name'], expected)
-        df_combined['y_primes_relative_to_ref'] = (df_combined['y_prime_probe_count']
+        df_combined['y_primes_relative_to_ref'] = (df_combined['y_prime_count']
                                                    - df_combined['reference_y_primes']).astype('float64')
         df_combined['delta_y_prime_sign']           = df_combined['y_primes_relative_to_ref'].apply(
             lambda d: assign_delta_y_prime_sign(d) if pd.notna(d) else '')
@@ -260,7 +314,7 @@ def main():
         df_combined['y_primes_relative_to_ref']     = float('nan')
         df_combined['delta_y_prime_sign']           = ''
         df_combined['reference_y_prime_end_status'] = ''
-    df_combined['read_y_prime_end_status']      = df_combined['y_prime_probe_count'].apply(assign_read_y_prime_end_status)
+    df_combined['read_y_prime_end_status']      = df_combined['y_prime_count'].apply(assign_read_y_prime_end_status)
     df_combined['y_prime_type_delta_y_prime_sign'] = (
         (df_combined['delta_y_prime_sign'] + ' ' + df_combined['reference_y_prime_end_status'])
         .where(df_combined['delta_y_prime_sign'] != '', ''))
@@ -290,7 +344,7 @@ def main():
     df_good_reads = df_combined.loc[qualifying_mask(df_combined, require_adapter=not args.no_adapter_filter)]
     print('Reads in df_good_reads:')
     print(df_good_reads)
-    print(df_good_reads['y_prime_probe_count'].value_counts())
+    print(df_good_reads['y_prime_count'].value_counts())
     print(df_good_reads['y_primes_relative_to_ref'].value_counts())
     print(df_good_reads['anchor_name'].value_counts())
 
@@ -298,6 +352,7 @@ def main():
     output_stats_f_name = os.path.join(stats_dir, f'{base_name}_stats_y_prime.txt')
     print(f'\nWriting {output_stats_f_name}')
     with open(output_stats_f_name, 'w') as f:
+        f.write(f"Y' count method: {method}\n")
         if expected is not None:
             stats_neutral  = df_good_reads[df_good_reads['delta_y_prime_sign'] == 'same']['y_primes_relative_to_ref'].describe()
             stats_positive = df_good_reads[df_good_reads['delta_y_prime_sign'] == '+']['y_primes_relative_to_ref'].describe()
@@ -307,7 +362,7 @@ def main():
                     f'Negative Y prime ends:\n{stats_negative}\n')
         else:
             f.write(f'No Y prime reference (expected copies per end unknown).\n'
-                    f'Y primes per read:\n{df_good_reads["y_prime_probe_count"].describe()}\n')
+                    f'Y primes per read:\n{df_good_reads["y_prime_count"].describe()}\n')
 
     # ---- Call plots on good telomere reads ----
     # The delta plots come first: their strip-plot jitter draws from the global random state, so a

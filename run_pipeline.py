@@ -201,6 +201,13 @@ def validate_cfg(cfg: dict, steps: list):
         resolve_yprime_reference(cfg, recombination=False)
     except ValueError as e:
         errors.append(str(e))
+    # The Y' count method applies to profiling (profile, and the time points of recombination);
+    # create_ref always counts with the probe (its scaffold choice is built on probe counts).
+    if any(s in steps for s in ("profile", "recombination")):
+        try:
+            resolve_yprime_library(cfg, recombination="recombination" in steps)
+        except ValueError as e:
+            errors.append(str(e))
 
     # anchor_set now selects the anchor FASTA itself (not just output filenames), so a
     # missing file must fail here with a clear message rather than deep inside BLAST.
@@ -363,7 +370,11 @@ def snakemake_config_text(cfg: dict, recombination: bool = True) -> str:
             "",
         ]
     yp_path, yp_label = resolve_yprime_reference(cfg, recombination)
+    yp_count = resolve_yprime_library(cfg, recombination)
     lines += [
+        "# Y' copies per read: probe, or library (RepeatMasker with the reference's own Y' copies)",
+        *[f'{k}: "{v}"' for k, v in yp_count.items()],
+        "",
         "# Expected Y' copies per end: the zero line of the delta-Y' plots (yprime_reference;",
         "# an empty path means none, and the plots show absolute counts)",
         f'yprime_reference_path: "{yp_path}"',
@@ -411,6 +422,66 @@ def resolve_yprime_reference(cfg: dict, recombination: bool):
         rel = os.path.relpath(path, PIPELINE_DIR)
         path = path if rel.startswith("..") else rel
     return path or "", label
+
+
+YPRIME_COUNT_METHODS = ("probe", "library")
+
+
+def resolve_yprime_library(cfg: dict, recombination: bool) -> dict:
+    """The config.yaml keys of the Y' count (yprime_count_method, default probe). For library:
+    yprime_count_library (a Y' FASTA) or yprime_count_bed + yprime_count_genome (the Y' copies are
+    cut from that genome). yprime_count_library auto = the day-0 labels' extracted Y' FASTA in
+    recombination runs (y_prime_lib_override when set), else the shipped curated genome named by
+    yprime_reference or strain. Paths are relative to the pipeline directory when inside it.
+    Raises ValueError when the method is unknown or no library can be found."""
+    method = str(cfg.get("yprime_count_method", "probe")).strip().lower()
+    if method not in YPRIME_COUNT_METHODS:
+        raise ValueError(f"yprime_count_method must be probe or library, not '{cfg.get('yprime_count_method')}'")
+    if method == "probe":
+        return {"yprime_count_method": "probe"}
+
+    def rel(path):
+        r = os.path.relpath(path, PIPELINE_DIR)
+        return str(path) if r.startswith("..") else r
+
+    value = str(cfg.get("yprime_count_library") or "auto").strip()
+    if value.lower() != "auto":
+        path = pipeline_path(value)
+        if not path.is_file():
+            raise ValueError(f"yprime_count_library not found: {value}")
+        if value.endswith(".bed"):
+            genome = cfg.get("yprime_count_genome")
+            if not genome or not pipeline_path(genome).is_file():
+                raise ValueError(f"yprime_count_library is a label BED ({value}); yprime_count_genome must "
+                                 f"name its genome FASTA (got '{genome or ''}')")
+            return {"yprime_count_method": "library", "yprime_count_bed": rel(path),
+                    "yprime_count_genome": rel(pipeline_path(genome))}
+        return {"yprime_count_method": "library", "yprime_count_library": rel(path)}
+
+    if recombination and cfg.get("strain") and cfg.get("base_name"):
+        lib = cfg.get("y_prime_lib_override") or day0_files(cfg)["y_prime_lib"].format(strain=cfg["strain"])
+        return {"yprime_count_method": "library", "yprime_count_library": lib}
+    yr = _scripts_import("yprime_reference")
+    refs = str(PIPELINE_DIR / "_pipeline" / "references")
+    tried = []
+    for name in (cfg.get("yprime_reference"), cfg.get("strain")):
+        name = "" if name is None else str(name).strip()
+        if not name or name.lower() in ("auto", "none") or "/" in name or name in tried:
+            continue
+        tried.append(name)
+        found = yr.shipped_reference(name, refs)
+        if found and found.endswith(".bed"):
+            folder = os.path.dirname(found)
+            genome = os.path.join(folder, os.path.basename(folder) + ".fasta")
+            if os.path.isfile(genome):
+                return {"yprime_count_method": "library", "yprime_count_bed": rel(found),
+                        "yprime_count_genome": rel(genome)}
+        if found:
+            raise ValueError(f"yprime_count_method library: the shipped reference '{name}' is a counts table "
+                             f"without sequence; set yprime_count_library to a Y' FASTA or a label BED")
+    raise ValueError("yprime_count_method library: no Y' library found (auto looks for the day-0 labels in "
+                     "recombination runs, else a shipped curated genome named by yprime_reference or strain); "
+                     "set yprime_count_library to a Y' FASTA, or to a label BED plus yprime_count_genome")
 
 
 def adapter_check_on(cfg: dict) -> bool:
@@ -560,9 +631,12 @@ def step_create_ref(cfg: dict, dry_run: bool = False):
     print(f"  dorado_model: {dorado_model}")
     print(f"  polish_scope: {cfg.get('polish_scope', 'genome')}")
 
-    # 1. Write Snakemake config.yaml (create_ref.sh runs only the profiling rules)
+    # 1. Write Snakemake config.yaml (create_ref.sh runs only the profiling rules). create_ref
+    # counts Y' with the probe: there is no reference yet, and scaffold choice uses probe counts.
     print("\n  Writing config.yaml for Snakemake...")
-    write_snakemake_config(cfg, recombination=False, dry_run=dry_run)
+    if str(cfg.get("yprime_count_method", "probe")).lower() != "probe":
+        print("  NOTE: create_ref counts Y' with the probe (yprime_count_method applies to profile and recombination)")
+    write_snakemake_config(dict(cfg, yprime_count_method="probe"), recombination=False, dry_run=dry_run)
 
     # 2. Patch create_ref.sh
     # ANCHOR_SET must match the Snakemake config: create_ref.sh builds the
@@ -891,6 +965,17 @@ min_qscore: 10
 #   a shipped name (above, also 7021 7093 7154 7174 7250 7321 7323 7324 KRLT3_7637 tlc1),
 #   or a path to a label BED / counts TSV (chr_end<TAB>expected_y_primes)
 yprime_reference: "auto"
+
+# How Y' copies per read are counted (profile counts, delta-Y' plots, report):
+#   probe   = the 101 bp Y' probe (default; needs no reference)
+#   library = RepeatMasker with a reference's own Y' copies, the recombination step's search; finds
+#             Y' the probe misses on error-prone reads. create_ref always uses the probe.
+yprime_count_method: "probe"
+# Library mode only. auto = the day-0 labels' extracted Y' copies in recombination runs, else the
+# shipped curated genome named by yprime_reference or strain (6991_curated, 7172_curated, 7302_curated).
+# Or a Y' FASTA, or a label BED with its genome in yprime_count_genome.
+yprime_count_library: "auto"
+# yprime_count_genome: "path/to/genome.fasta"
 
 # -- Optional / Defaults -------------------------------------------------------
 

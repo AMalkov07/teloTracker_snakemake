@@ -151,6 +151,8 @@ adapter_check: true                  # false for adapter-trimmed reads (dorado d
 min_read_length: 2000
 min_qscore: 10                       # 0 = no quality filter
 yprime_reference: "auto"             # expected Y′ copies per end, the zero line of the ΔY′ plots (below)
+yprime_count_method: "probe"         # or "library": count Y′ with the reference's own Y′ copies (below)
+yprime_count_library: "auto"         # library mode: Y′ FASTA, label BED (+ yprime_count_genome), or auto
 
 # Optional — Y′ / X sequences label_regions searches a new reference with (default: 6991-derived)
 # label_yprime_fasta: "_pipeline/references/repeatmasker_6991_all_y_primes.fasta"
@@ -179,7 +181,7 @@ timepoint_samples:
 
 ### Expected Y′ copies (`yprime_reference`)
 
-The ΔY′ plots show each read's Y′ probe count minus the Y′ copies expected at its chromosome end.
+The ΔY′ plots show each read's Y′ count (see `yprime_count_method` below) minus the Y′ copies expected at its chromosome end.
 
 | Value | Expected copies from |
 |---|---|
@@ -189,6 +191,19 @@ The ΔY′ plots show each read's Y′ probe count minus the Y′ copies expecte
 | `none` | nothing: the plots show absolute Y′ copies per end and copies relative to the sample's own per-end median |
 
 These numbers used to be tables inside `y_prime_analysis.py`, picked by text in the sample name. The source used is recorded in `graphs/stats_for_y_primes/<sample>_yprime_reference.tsv` and shown in the sample report.
+
+### Counting Y′ per read (`yprime_count_method`)
+
+| Value | Y′ copies per read from |
+|---|---|
+| `probe` (default) | the 101 bp Y′ probe (BLAST, ≥ 80 % identity over ≥ 80 % of the probe; hits within 1 kb are one copy). Needs no reference. |
+| `library` | RepeatMasker with a reference's own Y′ copies, the search and copy rules of the recombination step (pieces of one copy merged, copies < 500 bp dropped), so the count matches its `y_prime_count_on_read` |
+
+The probe rests on 101 bp of each Y′, so on error-prone reads (R9, ~90 % accuracy) it misses Y′ whose probe site reads poorly; the library search uses the whole element. There is no Y′ library that works across strains, so runs without a reference use the probe. `create_ref` always uses the probe.
+
+`yprime_count_library` (library mode): `auto` takes the day-0 labels' `extracted_yprimes_<strain>.fasta` in `recombination` (or `y_prime_lib_override`), otherwise the shipped curated genome named by `yprime_reference` or `strain` (its Y′ copies are cut from the genome with the label BED). It can also be a Y′ FASTA, or a label BED with its genome in `yprime_count_genome`. A counts table has no sequence and cannot be a library; a reference without Y′ falls back to the probe, with a warning.
+
+The probe count is made in both modes. `<sample>_post_y_prime_probe.tsv` keeps `y_prime_probe_count` and adds `y_prime_library_count` (library mode), `y_prime_count` (the count the plots and ΔY′ use) and `y_prime_count_method`; per-end library tables are in `blast/y_prime_library/`. The method is recorded in `<sample>_profile_settings.tsv` and the report header, which in library mode also gives how often the probe agrees.
 
 ---
 
@@ -287,7 +302,7 @@ Note: `run_pipeline.py` itself does **not** call `qsub` — it runs the shell sc
 
 ### `config.yaml` (written, not patched)
 
-Before every Snakemake call, the wrapper overwrites `_pipeline/config.yaml` (not tracked by git) with a freshly generated file based on your `pipeline_config.yaml` values. The keys it emits are the ones the Snakefile reads (`base_name`, `anchor_set`, `bam_dir`, `recombination`, the profiling options, `yprime_reference_path` / `_label`, `references.*`, and for recombination `strain`, `attribution_mode`, `y_prime_id_level` and the day-0 paths). `recombination: false` (the `profile` and `create_ref` steps) loads only the profiling rules, so no strain or day-0 files are needed. `--dry-run` prints it instead of writing it.
+Before every Snakemake call, the wrapper overwrites `_pipeline/config.yaml` (not tracked by git) with a freshly generated file based on your `pipeline_config.yaml` values. The keys it emits are the ones the Snakefile reads (`base_name`, `anchor_set`, `bam_dir`, `recombination`, the profiling options, `yprime_reference_path` / `_label`, `yprime_count_method` and its library, `references.*`, and for recombination `strain`, `attribution_mode`, `y_prime_id_level` and the day-0 paths). `recombination: false` (the `profile` and `create_ref` steps) loads only the profiling rules, so no strain or day-0 files are needed. `--dry-run` prints it instead of writing it.
 
 For the `recombination` step with multiple `timepoint_samples`, `config.yaml` is **rewritten between samples**: `base_name` becomes the current time-point sample, while `references.day0_ref` / `day0_bed` / `y_prime_lib` / `spacer_lib_dir` / `x_element_lib` keep pointing back at the original day-0 sample's directory (so Snakemake reads timepoint reads from `results/<timepoint>/` but pulls the reference + labels from `results/<day0>/`).
 

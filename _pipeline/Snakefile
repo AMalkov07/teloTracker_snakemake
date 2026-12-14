@@ -48,6 +48,22 @@ ADAPTER_FILTER_ARG = "" if ADAPTER_CHECK else "--no-adapter-filter"
 # written before profiling and recombination were split have no such key but always carry a strain.
 RECOMBINATION = bool(config.get("recombination", "strain" in config))
 
+# Y' copies per read: the probe (default, needs no reference) or, with yprime_count_method:
+# library, RepeatMasker with a reference's own Y' copies (count_yprime_copies.py; the recombination
+# step's search). The library is a Y' FASTA (yprime_count_library) or is cut from a label BED and
+# its genome (yprime_count_bed + yprime_count_genome). The probe count is made either way.
+YP_COUNT_METHOD = config.get("yprime_count_method", "probe")
+if YP_COUNT_METHOD not in ("probe", "library"):
+    print(f"ERROR: yprime_count_method must be probe or library, not '{YP_COUNT_METHOD}'", file=sys.stderr)
+    sys.exit(1)
+YP_COUNT_BED    = config.get("yprime_count_bed", "")
+YP_COUNT_GENOME = config.get("yprime_count_genome", "")
+YP_COUNT_LIBRARY = config.get("yprime_count_library", "")
+if YP_COUNT_METHOD == "library" and not YP_COUNT_LIBRARY and not (YP_COUNT_BED and YP_COUNT_GENOME):
+    print("ERROR: yprime_count_method library needs yprime_count_library (a Y' FASTA) or "
+          "yprime_count_bed + yprime_count_genome", file=sys.stderr)
+    sys.exit(1)
+
 ANCHOR_DB      = config["references"]["anchors"]
 ADAPTER_FILE   = config["references"]["adapters"]
 PROBE_DB       = config["references"]["probe"]
@@ -57,6 +73,7 @@ RESULTS     = f"results/{BASE}/_pipeline"
 BLAST_DIR   = f"{RESULTS}/blast"
 CHR_DIR     = f"{RESULTS}/blast/chr_anchor_reads"
 YP_BLAST    = f"{RESULTS}/blast/y_prime_probe"
+YP_LIB_DIR  = f"{RESULTS}/blast/y_prime_library"
 PCHOP_DIR   = f"{RESULTS}/porechop"
 GRAPH_DIR   = f"{RESULTS}/graphs"
 TELO_DIR    = f"{RESULTS}/telomere_filtered_reads"
@@ -75,6 +92,10 @@ if _found is None:
     sys.exit(1)
 INPUT_FILE, INPUT_TYPE = _found
 
+# The Y' library the library count uses (cut from the label BED into the results when no FASTA is given)
+if YP_COUNT_METHOD == "library" and not YP_COUNT_LIBRARY:
+    YP_COUNT_LIBRARY = f"{RESULTS}/{BASE}_yprime_count_library.fasta"
+
 # Recorded in <base>_profile_settings.tsv and shown in the sample report.
 PROFILE_SETTINGS = [
     ("input_type",       INPUT_KIND),
@@ -85,6 +106,9 @@ PROFILE_SETTINGS = [
     ("anchor_set",       ANCHOR),
     ("yprime_reference", config.get("yprime_reference_label", "")),
     ("yprime_reference_file", config.get("yprime_reference_path", "")),
+    ("yprime_count_method", YP_COUNT_METHOD),
+    ("yprime_count_library", (YP_COUNT_LIBRARY + (f" (cut from {YP_COUNT_BED})" if YP_COUNT_BED else ""))
+                             if YP_COUNT_METHOD == "library" else "n/a"),
 ]
 
 # ---------------------------------------------------------------------------

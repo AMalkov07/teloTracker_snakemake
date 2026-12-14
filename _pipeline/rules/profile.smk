@@ -233,24 +233,55 @@ rule blast_y_primes:
         """
 
 # ---------------------------------------------------------------------------
+# Step 5b (yprime_count_method: library): Y' copies per read with the reference's Y' library
+# ---------------------------------------------------------------------------
+
+if YP_COUNT_METHOD == "library":
+    if YP_COUNT_BED:
+        rule extract_count_library:
+            input:
+                bed    = YP_COUNT_BED,
+                genome = YP_COUNT_GENOME,
+            output: YP_COUNT_LIBRARY
+            threads: 1
+            shell: "python _pipeline/scripts/count_yprime_copies.py extract {input.bed} {input.genome} {output}"
+
+    rule count_y_prime_copies:
+        input:
+            reads   = f"{CHR_DIR}/{BASE}_blasted_{ANCHOR}_{{chr_end}}_anchor_reads.fasta",
+            library = YP_COUNT_LIBRARY,
+        output: f"{YP_LIB_DIR}/{BASE}_{{chr_end}}_yprime_copies.tsv"
+        threads: workflow.cores
+        shell:
+            """
+            mkdir -p {YP_LIB_DIR}
+            python _pipeline/scripts/count_yprime_copies.py count {input.reads} {input.library} {output} {threads}
+            """
+
+# ---------------------------------------------------------------------------
 # Step 6: Y prime analysis + plots
 # ---------------------------------------------------------------------------
 
 rule y_prime_analysis:
     input:
-        probes = expand(f"{YP_BLAST}/{BASE}_{{ce}}_blasted_probe.tsv", ce=CHROM_ENDS),
-        telo   = f"{RESULTS}/{BASE}_post_telo_trimming.tsv",
+        probes  = expand(f"{YP_BLAST}/{BASE}_{{ce}}_blasted_probe.tsv", ce=CHROM_ENDS),
+        library = (expand(f"{YP_LIB_DIR}/{BASE}_{{ce}}_yprime_copies.tsv", ce=CHROM_ENDS)
+                   if YP_COUNT_METHOD == "library" else []),
+        telo    = f"{RESULTS}/{BASE}_post_telo_trimming.tsv",
     output: f"{RESULTS}/{BASE}_post_y_prime_probe.tsv"
     params:
         # expected Y' copies per end (zero line of the delta plots); empty = none, absolute counts.
         # --opt=value form: :q renders an empty value as nothing, which would drop the argument.
         expected = config.get("yprime_reference_path", ""),
         label    = config.get("yprime_reference_label", ""),
+        method   = YP_COUNT_METHOD,
+        library  = YP_COUNT_LIBRARY if YP_COUNT_METHOD == "library" else "",
     threads: 1
     shell:
         """
         python _pipeline/scripts/y_prime_analysis.py {BASE} {RESULTS} \
-            --expected={params.expected:q} --expected-label={params.label:q} {ADAPTER_FILTER_ARG}
+            --expected={params.expected:q} --expected-label={params.label:q} {ADAPTER_FILTER_ARG} \
+            --count-method={params.method} --library={params.library:q}
         """
 
 rule single_sample_plots:
