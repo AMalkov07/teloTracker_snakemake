@@ -216,7 +216,11 @@ if [ -f "${LABELED_TSV}" ]; then
         --output "${YPRIME_OUTPUT_FASTA}" \
         --strain "${STRAIN_ID}"
     echo "Y prime sequences extracted to: ${YPRIME_OUTPUT_FASTA}"
+fi
 
+if [ -f "${LABELED_TSV}" ] && [ ! -s "${YPRIME_OUTPUT_FASTA}" ]; then
+    echo "WARNING: reference has no Y primes; skipping Y prime clustering (set y_prime_lib_override for recombination)"
+elif [ -f "${LABELED_TSV}" ]; then
     # Cluster Y primes by pairwise identity (automated group assignment)
     echo ""
     echo "Clustering Y prime sequences by pairwise identity..."

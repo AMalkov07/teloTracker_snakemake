@@ -143,6 +143,15 @@ def main():
                 if chr_end_in_header in all_paired_y_prime_ids_with_0[chr_end_and_group_id_pair]:
                     SeqIO.write(record, out_file, 'fasta')
 
+    # A reference with no Y' at any end has no groups, so nothing above is written and recombination finds no
+    # spacer library. The pairing files are only merged into one library downstream (analyze_features.py,
+    # build_combined_library), and with Y' groups their union is every end's spacer, so write that directly.
+    if not y_prime_ids:
+        output_file = os.path.join(output_pairing_dir, f'{strain_id}_paired_all_ends_no_yprime.fasta')
+        print(f"\nNo Y' groups: writing every end's spacer to {output_file}")
+        with open(spacer_fasta, 'r') as all_spacers_file, open(output_file, 'w') as out_file:
+            SeqIO.write(SeqIO.parse(all_spacers_file, 'fasta'), out_file, 'fasta')
+
     print(f"\nDone! Created pairing databases in {output_pairing_dir}")
 
 

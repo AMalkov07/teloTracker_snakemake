@@ -363,8 +363,11 @@ def main():
     yprimes_df = load_yprime_regions(args.labeled_tsv)
 
     if len(yprimes_df) == 0:
-        print("No Y primes found in labeled TSV!")
-        sys.exit(1)
+        # A reference with no Y' (Y'-less strains exist) is valid: write an empty library so labelling finishes.
+        # Recombination then needs y_prime_lib_override to detect Y' gained by reads.
+        print("WARNING: no Y primes found in labeled TSV; writing an empty Y' FASTA")
+        open(args.output, 'w').close()
+        return
 
     # Find unique Y primes
     unique_yprimes = find_unique_yprimes(yprimes_df, sequences)
